@@ -17,6 +17,7 @@ let recordsTab = 'bills';      // Records: 'bills' or 'payments'
 let installEvent = null;       // browser's "install app" offer
 let loginError = '';
 let loginPending = false;
+let sessionRestoring = false;
 
 // What each role may open
 const MENU = {
@@ -45,15 +46,41 @@ function saveSession() {
 }
 
 async function restoreSession() {
-  if (!cloudReadSession()) return;
-  if (sessionExpiredOnRefresh()) {
-    cloudClearSession();
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+    if (!saved || !saved.user || !saved.user.username) throw new Error('Please log in again.');
+  } catch (error) {
     sessionStorage.removeItem(SESSION_KEY);
     return;
   }
+
+  const restoreOffline = () => {
+    const cached = cloudRestoreOfflineSession(saved.user.username);
+    if (cached.profile.username !== saved.user.username || !MENU[cached.profile.role]) {
+      throw new Error('The saved offline staff profile is invalid. Connect to the internet and log in again.');
+    }
+    DATA = fixOldData(cached.payload);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
+    user = cached.profile;
+    tab = MENU[user.role].includes(saved.tab) ? saved.tab : 'dash';
+    cloudEnableWrites(DATA, cached.revision, user.username, true, cached.dirty);
+    if (navigator.onLine) cloudScheduleRetry();
+    touchActivity();
+    loginError = '';
+  };
+
+  if (!navigator.onLine) {
+    try {
+      restoreOffline();
+    } catch (error) {
+      loginError = error.message || 'Could not restore the saved offline session.';
+    }
+    return;
+  }
+  if (!cloudReadSession()) return;
+
   try {
-    const saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
-    if (!saved || !saved.user || !saved.user.username) throw new Error('Please log in again.');
     const result = await cloudResolvePendingState(saved.user.username, await cloudLoadState());
     if (!result.state || !result.profile || !MENU[result.profile.role]) {
       throw new Error('Your cloud account has no billing data or a valid staff profile.');
@@ -67,9 +94,18 @@ async function restoreSession() {
     };
     tab = saved && saved.user && saved.user.username === user.username && MENU[user.role].includes(saved.tab)
       ? saved.tab : 'dash';
-    cloudEnableWrites(DATA, Number(result.state.revision), user.username, false, false, '', cloudOfflineExpiry(user.username));
+    cloudEnableWrites(DATA, Number(result.state.revision), user.username);
     touchActivity();
   } catch (error) {
+    if (!error.status || error.status >= 500) {
+      try {
+        restoreOffline();
+        return;
+      } catch (offlineError) {
+        loginError = offlineError.message || error.message || 'Could not restore the saved offline session.';
+        return;
+      }
+    }
     cloudClearSession();
     sessionStorage.removeItem(SESSION_KEY);
     loginError = error.message || 'Could not restore the cloud session. Please log in again.';
@@ -123,7 +159,7 @@ async function login(event) {
       const cached = await cloudOfflineSignIn(username, password);
       DATA = fixOldData(cached.payload);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
-      cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password, cached.validUntil);
+      cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password);
       saveTermsAcceptance(username, cached.profile.role);
       user = { username, name: cached.profile.full_name, role: cached.profile.role };
       tab = 'dash';
@@ -172,8 +208,8 @@ async function login(event) {
       revision = Number(result.state.revision);
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
-    const offlineValidUntil = await cloudRememberOfflineLogin(result.profile, password, DATA, revision);
-    cloudEnableWrites(DATA, revision, username, false, false, password, offlineValidUntil);
+    await cloudRememberOfflineLogin(result.profile, password, DATA, revision);
+    cloudEnableWrites(DATA, revision, username, false, false, password);
     saveTermsAcceptance(username, result.profile.role);
 
     loginError = '';
@@ -329,8 +365,12 @@ const installButton = () => installEvent
 function render() {
   const app = $('#app');
   if (!user) {                                          // login screen
+    if (sessionRestoring) {
+      app.innerHTML = '<div id="login" class="card"><h3>SWD Portable Billing</h3><p class="mut">Restoring your session…</p></div>';
+      return;
+    }
     app.innerHTML = `<div id="login" class="card"><h3>SWD Portable Billing</h3>
-      <p class="mut">Connect once to log in. After a successful login, this device can work offline for up to 7 days; offline changes sync when internet returns.</p>
+      <p class="mut">Connect once to save offline access on this device. While offline, you can use the saved app and data; updates from the cloud appear after reconnecting. Offline changes sync when internet returns.</p>
       <form onsubmit="login(event)" novalidate>
         <label>Username<input id="u" autocomplete="username" minlength="5" maxlength="15" required onkeydown="handleLoginKeydown(event)" oninput="loginError='';$('#loginError').textContent=''"></label>
         <label for="w">Password</label>
@@ -391,5 +431,11 @@ function render() {
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   navigator.serviceWorker.register('sw.js').catch(() => { /* offline mode just won't be available */ });
 }
+try {
+  sessionRestoring = Boolean(sessionStorage.getItem(SESSION_KEY));
+} catch (e) { /* storage blocked: continue to the login screen */ }
 render();
-restoreSession().then(render);
+restoreSession().finally(() => {
+  sessionRestoring = false;
+  render();
+});

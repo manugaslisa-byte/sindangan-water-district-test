@@ -1186,25 +1186,22 @@ function saveStaffAccount(id) {
   const name = $('#staff-name-' + id).value.trim();
   const role = $('#staff-role-' + id).value;
   const username = $('#staff-user-' + id).value.trim().toLowerCase();
-  const password = $('#staff-pass-' + id).value;
   if (!name) return staffAccountError('Enter the staff member name.', 'staff-name-' + id);
   if (!ROLE_DEFINITIONS.some(r => r.key === role)) return staffAccountError('Select a valid role.');
   if (username.length < 5 || username.length > 15) return staffAccountError('Username must be 5–15 characters.', 'staff-user-' + id);
   if (!/^[a-z0-9._-]+$/.test(username)) return staffAccountError('Username may contain letters, numbers, dot, dash, or underscore.', 'staff-user-' + id);
   if (USERS[username] && USERS[username].id !== id) return staffAccountError('That username already exists.', 'staff-user-' + id);
-  if (password && (password.length < 8 || password.length > 10)) return staffAccountError('Password must be 8–10 characters.', 'staff-pass-' + id);
   if (current.username === user.username && role !== 'admin') return staffAccountError('You cannot remove administrator role from your own account.');
 
   const accounts = Object.values(USERS).map(account => account.id === id
-    ? { ...account, name, username, password: password || account.password, role }
+    ? { ...account, name, username, role }
     : { ...account });
   if (!saveUsers(accounts)) return staffAccountError('Could not save user account changes.');
   if (current.username === user.username) {
     user = { ...user, username, name };
     saveSession();
   }
-  if (password) staffInfo(role).passwordChangedAt = new Date().toISOString();
-  audit('STAFF ACCOUNT CHANGED', username, `role ${role}; password ${password ? 'changed' : 'kept'}`);
+  audit('STAFF ACCOUNT CHANGED', username, `role ${role}`);
   render();
   appAlert('Staff account saved.');
 }

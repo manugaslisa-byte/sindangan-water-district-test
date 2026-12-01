@@ -69,10 +69,6 @@ function touchActivity() {
   lastActivity = Date.now();
   try { if (user) sessionStorage.setItem('swd-active', String(lastActivity)); } catch (e) { /* storage blocked */ }
 }
-function sessionExpiredOnRefresh() {
-  const last = Number(sessionStorage.getItem('swd-active') || 0);
-  return Date.now() - last > IDLE_MINUTES * 60000;
-}
 ['click', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, touchActivity, { passive: true }));
 setInterval(() => {
   if (user && Date.now() - lastActivity > IDLE_MINUTES * 60000) {
@@ -189,18 +185,17 @@ function staffAccountsCards() {
       <td><input id="staff-name-${account.id}" maxlength="40" value="${esc(account.name)}"></td>
       <td><select id="staff-role-${account.id}" ${isCurrent ? 'disabled' : ''}>${ROLE_DEFINITIONS.map(r => `<option value="${r.key}" ${r.key === account.role ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></td>
       <td><input id="staff-user-${account.id}" autocomplete="off" minlength="5" maxlength="15" value="${esc(account.username)}"></td>
-      <td><div class="password-field settings-password"><input id="staff-pass-${account.id}" type="password" autocomplete="new-password" minlength="8" maxlength="10" placeholder="8–10; blank keeps current"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('staff-pass-${account.id}',this)">${passwordVisibilityIcon(false)}</button></div></td>
       <td>${info.lastLogin ? esc(fmtDateTime(info.lastLogin)) : '<span class="mut">never</span>'}</td>
       <td>${info.passwordChangedAt ? esc(fmtDateTime(info.passwordChangedAt)) : '<span class="mut">not changed</span>'}</td>
       <td>${lock ? `<span class="tag Unpaid">Locked ${lock} min</span> ${miniButton('Unlock', `unlockAccount('${esc(account.username)}')`)}` : account.active ? '<span class="tag Paid">Active</span>' : '<span class="tag Unpaid">Inactive</span>'}</td>
       <td>${miniButton('Save', `saveStaffAccount(${account.id})`)} ${isCurrent || isLastAdmin ? '' : miniButton(account.active ? 'Deactivate' : 'Activate', `toggleStaffAccount(${account.id})`)} ${isCurrent || isLastAdmin ? '' : miniButton('Delete', `deleteStaffAccount(${account.id})`)}</td></tr>`;
   }).join('');
   return `<div class="card"><h3>Staff accounts</h3>
-      <p class="mut">Add an account for each staff member. Username: 5–15 characters. Password: 8–10 characters.
+      <p class="mut">Add an account for each staff member. Username: 5–15 characters. Users can change their password in My Profile.
       After ${MAX_ATTEMPTS} wrong passwords a login is locked for ${LOCK_MINUTES} minutes. Passwords are never written to the audit log.
       Accounts are kept on this device only; this is not a server login. Passwords are never written to the audit log.</p>
       <h4>Existing users</h4>
-      <div class="tw"><table><tr><th>Name</th><th>Role</th><th>Username</th><th>New password</th><th>Last login</th><th>Password changed</th><th>Status</th><th>Actions</th></tr>${rows}</table></div>
+      <div class="tw"><table><tr><th>Name</th><th>Role</th><th>Username</th><th>Last login</th><th>Password changed</th><th>Status</th><th>Actions</th></tr>${rows}</table></div>
       <h4>Add another user</h4>
       <div class="g">
         <label>Name<input id="newStaffName" maxlength="40" placeholder="Full name"></label>
@@ -477,7 +472,8 @@ VIEWS.profile = () => {
   try { accepted = JSON.parse(localStorage.getItem(TERMS_ACCEPTANCE_KEY) || '[]').filter(a => a.username === user.username).pop(); } catch (e) { /* ignore */ }
   const mine = DATA.audit.filter(e => e.user === user.username).slice(-15).reverse()
     .map(e => `<tr><td>${esc(fmtDateTime(e.ts))}</td><td>${esc(e.action)}</td><td>${esc(e.target)}</td><td class="${e.ok ? 'Paid' : 'Unpaid'}">${e.ok ? 'OK' : 'Failed'}</td></tr>`).join('');
-  const pw = (id, label, auto, placeholder) => `<label for="${id}">${label}</label><div class="password-field profile-password"><input id="${id}" type="password" autocomplete="${auto}" minlength="8" maxlength="72" placeholder="${placeholder}" oninput="$('#profileMsg').textContent=''"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('${id}',this)">${passwordVisibilityIcon(false)}</button></div>`;
+  const passwordMaxLength = cloudWritesEnabled ? 72 : 10;
+  const pw = (id, label, auto, placeholder) => `<label for="${id}">${label}</label><div class="password-field profile-password"><input id="${id}" type="password" autocomplete="${auto}" minlength="8" maxlength="${passwordMaxLength}" placeholder="${placeholder}" oninput="$('#profileMsg').textContent=''"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('${id}',this)">${passwordVisibilityIcon(false)}</button></div>`;
   return `<div class="card"><h3>My profile</h3><div class="tw"><table>
       <tr><th>Name</th><td>${esc(user.name)}</td></tr>
       <tr><th>Role</th><td>${esc(roleName(user.role))}</td></tr>
@@ -487,7 +483,7 @@ VIEWS.profile = () => {
       <tr><th>Terms &amp; Privacy Notice</th><td>${accepted ? `accepted ${esc(fmtDateTime(accepted.acceptedAt))} (version ${esc(accepted.version)})` : '<span class="mut">no record</span>'}</td></tr>
     </table></div></div>
     <div class="card"><h3>Change my password</h3>
-      ${pw('pf0', 'Current password', 'current-password', 'Current password')}${pw('pf1', 'New password (8–72 characters)', 'new-password', 'New password')}${pw('pf2', 'Repeat new password', 'new-password', 'Repeat new password')}
+      ${pw('pf0', 'Current password', 'current-password', 'Current password')}${pw('pf1', `New password (8–${passwordMaxLength} characters)`, 'new-password', 'New password')}${pw('pf2', 'Repeat new password', 'new-password', 'Repeat new password')}
       <p id="profileMsg" class="form-error" role="alert" aria-live="polite"></p>
       <button class="p" onclick="changeOwnPassword()">Save new password</button></div>
     <div class="card"><h3>My recent activity</h3><div class="tw"><table><tr><th>When</th><th>Action</th><th>Target</th><th>Result</th></tr>
@@ -498,34 +494,48 @@ async function changeOwnPassword() {
   if (!user) return;
   const msg = $('#profileMsg');
   const fail = text => { msg.className = 'form-error'; msg.textContent = text; };
-  if (!navigator.onLine || cloudOfflineMode || cloudDirty) {
+  const isCloudAccount = cloudWritesEnabled;
+  if (isCloudAccount && (!navigator.onLine || cloudOfflineMode || cloudDirty)) {
     return fail('Connect to the internet and sync pending changes before changing your cloud password.');
   }
   const current = $('#pf0').value, next = $('#pf1').value, again = $('#pf2').value;
   if (!current || !next || !again) return fail('Fill in all three password fields.');
-  if (next.length < 8 || next.length > 72) return fail('The new password must be 8–72 characters.');
+  const maxLength = isCloudAccount ? 72 : 10;
+  if (next.length < 8 || next.length > maxLength) return fail(`The new password must be 8–${maxLength} characters.`);
   if (next === current) return fail('The new password must be different from the current one.');
   if (next !== again) return fail('The two new passwords do not match.');
   try {
-    await cloudChangePassword(current, next);
-    cloudOfflineValidUntil = await cloudRememberOfflineLogin(
-      { username: user.username, full_name: user.name, role: user.role },
-      next,
-      DATA,
-      cloudRevision
-    );
-    let timestampWarning = '';
-    try {
-      const result = await cloudMarkOwnPasswordChanged();
-      staffInfo(user.role).passwordChangedAt = result.passwordChangedAt || new Date().toISOString();
-    } catch (error) {
-      timestampWarning = `Password changed, but its date could not be recorded: ${error.message || 'try again later.'}`;
+    if (isCloudAccount) {
+      await cloudChangePassword(current, next);
+      await cloudRememberOfflineLogin(
+        { username: user.username, full_name: user.name, role: user.role },
+        next,
+        DATA,
+        cloudRevision
+      );
+      let timestampWarning = '';
+      try {
+        const result = await cloudMarkOwnPasswordChanged();
+        staffInfo(user.role).passwordChangedAt = result.passwordChangedAt || new Date().toISOString();
+      } catch (error) {
+        timestampWarning = `Password changed, but its date could not be recorded: ${error.message || 'try again later.'}`;
+        staffInfo(user.role).passwordChangedAt = new Date().toISOString();
+      }
+      msg.className = timestampWarning ? 'form-error' : 'form-success';
+      msg.textContent = timestampWarning || 'Cloud password changed.';
+    } else {
+      const account = USERS[user.username];
+      if (!account || account.password !== current) return fail('The current password is incorrect.');
+      const accounts = Object.values(USERS).map(item => item.username === user.username
+        ? { ...item, password: next }
+        : { ...item });
+      if (!saveUsers(accounts)) return fail('Could not save your new password on this device.');
       staffInfo(user.role).passwordChangedAt = new Date().toISOString();
+      msg.className = 'form-success';
+      msg.textContent = 'Password changed on this device.';
     }
     audit('PASSWORD CHANGED', user.username);
     ['pf0', 'pf1', 'pf2'].forEach(id => { $('#' + id).value = ''; });
-    msg.className = timestampWarning ? 'form-error' : 'form-success';
-    msg.textContent = timestampWarning || 'Cloud password changed.';
   } catch (error) {
     fail(error.message || 'Could not change the cloud password.');
   }

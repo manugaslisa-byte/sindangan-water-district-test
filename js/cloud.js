@@ -5,7 +5,6 @@ const CLOUD_DATA_KEY_PREFIX = 'swd-cloud-data-v1:';
 const CLOUD_PENDING_KEY_PREFIX = 'swd-cloud-pending-v1:';
 const CLOUD_DRAFT_USERNAME_KEY = 'swd-cloud-conflict-user-v1';
 const CLOUD_OFFLINE_BLOCK_PREFIX = 'swd-cloud-offline-block-v1:';
-const CLOUD_OFFLINE_DAYS = 7;
 const CLOUD_PASSWORD_HASH_ITERATIONS = 310000;
 let cloudSession = null;
 let cloudRevision = 0;
@@ -19,7 +18,6 @@ let cloudDirty = false;
 let cloudCurrentUsername = '';
 let cloudReconnectPassword = '';
 let cloudSyncInProgress = false;
-let cloudOfflineValidUntil = 0;
 let cloudActiveController = null;
 let cloudRetryTimer = null;
 
@@ -98,14 +96,12 @@ async function cloudRememberOfflineLogin(profile, password, payload, revision) {
   const accounts = cloudOfflineAccounts();
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const hash = await cloudPasswordHash(password, salt);
-  const validUntil = Date.now() + CLOUD_OFFLINE_DAYS * 24 * 60 * 60 * 1000;
   accounts[profile.username] = {
     username: profile.username,
     fullName: profile.full_name,
     role: profile.role,
     salt: cloudBase64(salt),
     passwordHash: cloudBase64(hash),
-    validUntil,
     revision
   };
   localStorage.setItem(CLOUD_OFFLINE_AUTH_KEY, JSON.stringify(accounts));
@@ -116,12 +112,6 @@ async function cloudRememberOfflineLogin(profile, password, payload, revision) {
   }
   cloudStoreLocalData(profile.username, payload);
   cloudClearPending(profile.username);
-  return validUntil;
-}
-
-function cloudOfflineExpiry(username) {
-  const cached = cloudOfflineAccounts()[username];
-  return cached ? Number(cached.validUntil) : 0;
 }
 
 function cloudUpdateOfflineRevision(username, payload, revision) {
@@ -141,8 +131,8 @@ async function cloudOfflineSignIn(username, password) {
     throw new Error('This account needs an online login before offline access can be used again.');
   }
   const cached = cloudOfflineAccounts()[username];
-  if (!cached || cached.validUntil <= Date.now()) {
-    throw new Error('Offline login is unavailable or expired. Connect to the internet and log in first.');
+  if (!cached) {
+    throw new Error('Offline login is not set up on this device. Connect to the internet and log in first.');
   }
   const salt = cloudFromBase64(cached.salt);
   const expected = cloudFromBase64(cached.passwordHash);
@@ -169,7 +159,39 @@ async function cloudOfflineSignIn(username, password) {
     profile: { username: cached.username, full_name: cached.fullName, role: cached.role },
     payload,
     revision: pending ? Number(pending.baseRevision) : Number(cached.revision),
-    validUntil: Number(cached.validUntil),
+    dirty: !!pending
+  };
+}
+
+function cloudRestoreOfflineSession(username) {
+  if (localStorage.getItem(CLOUD_DRAFT_KEY)) {
+    throw new Error('A cloud conflict needs review. Download the saved draft and reconnect before using offline mode again.');
+  }
+  if (localStorage.getItem(CLOUD_OFFLINE_BLOCK_PREFIX + username)) {
+    throw new Error('This account needs an online login before offline access can be used again.');
+  }
+  const cached = cloudOfflineAccounts()[username];
+  if (!cached) {
+    throw new Error('No saved offline session is available on this device. Connect to the internet and log in first.');
+  }
+  const pending = cloudReadPending(username);
+  let payload;
+  if (pending) {
+    payload = pending.payload;
+  } else {
+    try {
+      payload = JSON.parse(localStorage.getItem(CLOUD_DATA_KEY_PREFIX + username) || 'null');
+    } catch (e) {
+      throw new Error('Could not read the saved billing data on this device.');
+    }
+  }
+  if (!payload || !Array.isArray(payload.customers) || !payload.config) {
+    throw new Error('No saved cloud data is available offline on this device. Connect to the internet first.');
+  }
+  return {
+    profile: { username: cached.username, full_name: cached.fullName, role: cached.role },
+    payload,
+    revision: pending ? Number(pending.baseRevision) : Number(cached.revision),
     dirty: !!pending
   };
 }
@@ -271,7 +293,6 @@ function cloudClearSession() {
   cloudDirty = false;
   cloudCurrentUsername = '';
   cloudReconnectPassword = '';
-  cloudOfflineValidUntil = 0;
   cloudLatestPendingPayload = null;
   cloudSyncInProgress = false;
   if (cloudRetryTimer) window.clearTimeout(cloudRetryTimer);
@@ -414,14 +435,13 @@ async function cloudChangePassword(currentPassword, newPassword) {
   if (!response.ok) throw new Error(cloudMessage(result, 'Could not change the cloud password.'));
 }
 
-function cloudEnableWrites(payload, revision, username, offline = false, dirty = false, password = '', offlineValidUntil = 0) {
+function cloudEnableWrites(payload, revision, username, offline = false, dirty = false, password = '') {
   cloudBasePayload = cloudClone(payload);
   cloudRevision = revision;
   cloudCurrentUsername = username;
   cloudOfflineMode = offline;
   cloudDirty = dirty;
   cloudReconnectPassword = password;
-  cloudOfflineValidUntil = offlineValidUntil || cloudOfflineExpiry(username);
   cloudLatestPendingPayload = dirty ? cloudClone(payload) : null;
   cloudWritesEnabled = true;
   cloudUpdateSavingState();
@@ -656,7 +676,7 @@ async function cloudReconnect() {
     }
     cloudOfflineMode = false;
     if (authenticatedWithPassword && cloudReconnectPassword) {
-      cloudOfflineValidUntil = await cloudRememberOfflineLogin(
+      await cloudRememberOfflineLogin(
         result.profile,
         cloudReconnectPassword,
         DATA,
@@ -725,12 +745,3 @@ window.addEventListener('online', () => {
   if (cloudWritesEnabled) cloudReconnect();
 });
 window.setInterval(cloudPollForChanges, 20000);
-window.setInterval(() => {
-  if (cloudWritesEnabled && cloudOfflineMode && cloudOfflineValidUntil
-    && Date.now() >= cloudOfflineValidUntil) {
-    cloudEndSessionWithDraft(
-      cloudLatestPendingPayload || DATA,
-      'The 7-day offline login period expired. Your local draft is preserved; connect to the internet and log in again.'
-    );
-  }
-}, 15000);
