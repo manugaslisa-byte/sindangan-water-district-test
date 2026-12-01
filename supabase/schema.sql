@@ -5,8 +5,12 @@ create table if not exists public.staff_profiles (
   full_name text not null,
   role text not null check (role in ('admin', 'cashier', 'reader', 'teller')),
   active boolean not null default true,
+  password_changed_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+alter table public.staff_profiles
+  add column if not exists password_changed_at timestamptz;
 
 alter table public.staff_profiles enable row level security;
 

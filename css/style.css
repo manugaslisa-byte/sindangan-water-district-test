@@ -106,6 +106,11 @@ pre{font:13px/1.3 var(--mono);background:#fff;color:#111;border:1px dashed #777;
 
 .tag { padding: 2px 8px; border-radius: 10px; font-size: 12px; background: var(--pri2); color: var(--ink) }
 td input { margin: 0; width: 84px; padding: 6px }
+.cloud-staff-table table{font-size:13px }
+.cloud-staff-table td input,.cloud-staff-table td select{height:38px;margin:0;padding:6px 8px;font-size:13px }
+.cloud-staff-table td input{width:125px;min-width:125px }
+.cloud-staff-table td select{width:150px;min-width:150px }
+.cloud-staff-table td button.s{margin:0 4px 0 0;padding:8px 12px;font-size:13px;line-height:1.2;white-space:nowrap }
 
 /* ===== additions: settings hub, filters, printing ===== */
 .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 }

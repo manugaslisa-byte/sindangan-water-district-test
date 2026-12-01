@@ -12,6 +12,9 @@ const LOCK_MINUTES = 5;
 let settingsTab = 'rates';
 let reportDate = today();
 let reportMonth = today().slice(0, 7);
+let cloudStaffAccounts = [];
+let cloudStaffAccountsLoading = false;
+let cloudStaffAccountsError = '';
 
 /* ---------- small helpers ---------- */
 const adminFilt = id => { const e = document.getElementById(id); return e ? e.value : ''; };
@@ -98,7 +101,32 @@ VIEWS.settings = () => {
       ${SETTINGS_TABS.map(([id, label]) => `<button class="${settingsTab === id ? 'p' : 's'}" onclick="setSettingsTab('${id}')">${label}</button>`).join('')}</div>
     ${body}`;
 };
-function setSettingsTab(id) { if (user && user.role === 'admin') { settingsTab = id; render(); } }
+function setSettingsTab(id) {
+  if (!user || user.role !== 'admin') return;
+  settingsTab = id;
+  if (id === 'accounts' && cloudWritesEnabled) {
+    loadCloudStaffAccounts();
+    return;
+  }
+  render();
+}
+
+async function loadCloudStaffAccounts() {
+  if (!user || user.role !== 'admin' || !cloudWritesEnabled || cloudStaffAccountsLoading) return;
+  cloudStaffAccountsLoading = true;
+  cloudStaffAccountsError = '';
+  render();
+  try {
+    const result = await cloudListStaffAccounts();
+    if (!Array.isArray(result.staff)) throw new Error('The cloud returned an invalid staff list.');
+    cloudStaffAccounts = result.staff;
+  } catch (error) {
+    cloudStaffAccountsError = error.message || 'Could not load cloud staff accounts.';
+  } finally {
+    cloudStaffAccountsLoading = false;
+    if (user && user.role === 'admin' && settingsTab === 'accounts') render();
+  }
+}
 
 /* ---------------------------------------------------------- Staff accounts */
 function staffAccountsCards() {
@@ -106,9 +134,48 @@ function staffAccountsCards() {
     return '<div class="card"><p class="form-error">Only the administrator can manage user accounts.</p></div>';
   }
   if (cloudWritesEnabled) {
+    const activeAdminCount = cloudStaffAccounts.filter(account => account.role === 'admin' && account.active).length;
+    const staffRows = cloudStaffAccounts.map((account, index) => {
+      const rowId = `cloudStaff-${index}`;
+      const isCurrent = account.username === user.username;
+      const isLastActiveAdmin = account.role === 'admin' && account.active && activeAdminCount <= 1;
+      const lastLogin = account.last_sign_in_at
+        ? esc(fmtDateTime(account.last_sign_in_at))
+        : '<span class="mut">never</span>';
+      const passwordChanged = account.password_changed_at
+        ? esc(fmtDateTime(account.password_changed_at))
+        : '<span class="mut">not recorded</span>';
+      return `<tr><td><input id="${rowId}-name" maxlength="40" value="${esc(account.full_name)}"></td>
+        <td><select id="${rowId}-role" ${isCurrent ? 'disabled' : ''}>${ROLE_DEFINITIONS.map(item => `<option value="${item.key}" ${item.key === account.role ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select></td>
+        <td><input id="${rowId}-username" minlength="5" maxlength="15" autocomplete="off" value="${esc(account.username)}"></td>
+        <td>${lastLogin}</td>
+        <td>${passwordChanged}</td>
+        <td>${account.active ? '<span class="tag Paid">Active</span>' : '<span class="tag Unpaid">Inactive</span>'}</td>
+        <td><button class="s" id="${rowId}-save" onclick="saveCloudStaffAccount('${esc(account.username)}','${rowId}')" ${cloudStaffAccountsLoading ? 'disabled' : ''}>Save</button>
+          ${isCurrent || isLastActiveAdmin ? '' : `<button class="s" onclick="toggleCloudStaffActive('${esc(account.username)}')" ${cloudStaffAccountsLoading ? 'disabled' : ''}>${account.active ? 'Deactivate' : 'Activate'}</button> <button class="s" onclick="deleteCloudStaffAccount('${esc(account.username)}')" ${cloudStaffAccountsLoading ? 'disabled' : ''}>Delete</button>`}</td></tr>`;
+    }).join('');
+    const staffTable = cloudStaffAccountsLoading
+      ? '<p class="mut">Loading cloud users…</p>'
+      : cloudStaffAccountsError
+        ? `<p class="form-error" role="alert">${esc(cloudStaffAccountsError)}</p>`
+        : `<div class="tw cloud-staff-table"><table><tr><th>Name</th><th>Role</th><th>Username</th><th>Last login</th><th>Password changed</th><th>Status</th><th>Actions</th></tr>
+            ${staffRows || '<tr><td colspan="7" class="mut">No cloud users found.</td></tr>'}</table></div>`;
     return `<div class="card"><h3>Cloud staff accounts</h3>
-      <p class="mut">Cloud logins are managed in Supabase Authentication. Each staff member needs a Supabase user and a matching row in <code>staff_profiles</code>. Device-only accounts below cannot log in to the cloud app.</p>
-      <p class="mut">Use an email in the format <code>username@swd-billing.invalid</code>, enable auto-confirm, and set a new password. Usernames must be 5–15 lowercase letters, numbers, dots, underscores, or hyphens.</p></div>`;
+      <p class="mut">Manage cloud users here. A username is also the login name. Staff can change their own password in My Profile after signing in. Staff must sign in online again after their username or role changes. Usernames must be 5–15 lowercase letters, numbers, dots, underscores, or hyphens.</p>
+      <h4>Existing users</h4>
+      <button class="s" onclick="loadCloudStaffAccounts()" ${cloudStaffAccountsLoading ? 'disabled' : ''}>Refresh users</button>
+      ${staffTable}
+      <h4>Add another user</h4>
+      <div class="g">
+        <label>Name<input id="cloudStaffName" maxlength="40" placeholder="Full name"></label>
+        <label>Role<select id="cloudStaffRole">${ROLE_DEFINITIONS.map(r => `<option value="${r.key}" ${r.key === 'reader' ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>
+        <label>Username<input id="cloudStaffUsername" minlength="5" maxlength="15" autocomplete="off" placeholder="username"></label>
+        <div class="staff-password"><label for="cloudStaffPassword">Temporary password</label>
+          <div class="password-field settings-password"><input id="cloudStaffPassword" type="password" minlength="8" maxlength="72" autocomplete="new-password" placeholder="Password"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('cloudStaffPassword',this)">${passwordVisibilityIcon(false)}</button></div>
+        </div>
+      </div>
+      <p id="cloudStaffMessage" class="form-error" role="status" aria-live="polite"></p>
+      <button id="cloudStaffCreateButton" class="p" onclick="addCloudStaffAccount()" ${cloudStaffAccountsLoading ? 'disabled' : ''}>Add user</button></div>`;
   }
   const accounts = Object.values(USERS).sort((a, b) =>
     ROLE_DEFINITIONS.findIndex(r => r.key === a.role) - ROLE_DEFINITIONS.findIndex(r => r.key === b.role)
@@ -146,6 +213,157 @@ function staffAccountsCards() {
       <button class="p" onclick="addStaffAccount()">Add user</button>
       <p id="userSettingsError" class="form-error" role="alert" aria-live="polite"></p>
       </div>`;
+}
+
+async function addCloudStaffAccount() {
+  const message = $('#cloudStaffMessage');
+  const button = $('#cloudStaffCreateButton');
+  const setMessage = (text, isError) => {
+    if (!message) return;
+    message.className = isError ? 'form-error' : 'mut';
+    message.textContent = text;
+  };
+  const fail = (text, fieldId) => {
+    setMessage(text, true);
+    if (fieldId) $('#' + fieldId).focus();
+  };
+  if (!user || user.role !== 'admin') return fail('Only the administrator can add cloud users.');
+  if (!cloudWritesEnabled || cloudOfflineMode || !navigator.onLine) {
+    return fail('Connect to the internet to add a cloud user.');
+  }
+
+  const fullName = $('#cloudStaffName').value.trim();
+  const username = $('#cloudStaffUsername').value.trim().toLowerCase();
+  const role = $('#cloudStaffRole').value;
+  const password = $('#cloudStaffPassword').value;
+  if (!fullName || fullName.length > 40) return fail('Enter a name up to 40 characters.', 'cloudStaffName');
+  if (!ROLE_DEFINITIONS.some(item => item.key === role)) return fail('Select a valid role.', 'cloudStaffRole');
+  if (username.length < 5 || username.length > 15) return fail('Username must be 5–15 characters.', 'cloudStaffUsername');
+  if (!/^[a-z0-9._-]+$/.test(username)) return fail('Username may contain lowercase letters, numbers, dot, dash, or underscore.', 'cloudStaffUsername');
+  if (password.length < 8 || password.length > 72) return fail('Password must be 8–72 characters.', 'cloudStaffPassword');
+
+  button.disabled = true;
+  setMessage('Creating cloud user…', false);
+  try {
+    await cloudCreateStaffAccount({ fullName, username, role, password });
+    audit('STAFF ACCOUNT ADDED', username, `role ${role}`);
+    await loadCloudStaffAccounts();
+    appAlert(`Added ${fullName} (${username}). Share the username and temporary password securely.`, 'Cloud user added');
+  } catch (error) {
+    setMessage(error.message || 'Could not create the cloud user.', true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function saveCloudStaffAccount(currentUsername, rowId) {
+  if (!user || user.role !== 'admin') return appAlert('Only the administrator can update cloud accounts.');
+  if (!cloudWritesEnabled || cloudOfflineMode || !navigator.onLine) {
+    return appAlert('Connect to the internet to update a cloud account.');
+  }
+  const nameInput = document.getElementById(rowId + '-name');
+  const roleInput = document.getElementById(rowId + '-role');
+  const usernameInput = document.getElementById(rowId + '-username');
+  const button = document.getElementById(rowId + '-save');
+  if (!nameInput || !roleInput || !usernameInput || !button) return;
+  const fullName = nameInput.value.trim();
+  const role = roleInput.value;
+  const newUsername = usernameInput.value.trim().toLowerCase();
+  if (!fullName || fullName.length > 40) {
+    nameInput.focus();
+    return appAlert('Enter a name up to 40 characters.');
+  }
+  if (!ROLE_DEFINITIONS.some(item => item.key === role)) {
+    roleInput.focus();
+    return appAlert('Select a valid role.');
+  }
+  if (newUsername.length < 5 || newUsername.length > 15 || !/^[a-z0-9._-]+$/.test(newUsername)) {
+    usernameInput.focus();
+    return appAlert('Username must be 5–15 lowercase letters, numbers, dots, underscores, or hyphens.');
+  }
+  const accountBefore = cloudStaffAccounts.find(item => item.username === currentUsername);
+  if (!accountBefore) return appAlert('This staff account is no longer in the list. Refresh and try again.');
+  const usernameChanged = newUsername !== currentUsername;
+  const roleChanged = role !== accountBefore.role;
+  const nameChanged = fullName !== accountBefore.full_name;
+  const isCurrentUser = user.username === currentUsername;
+  button.disabled = true;
+  try {
+    const result = await cloudUpdateStaffAccount(currentUsername, newUsername, fullName, role);
+    const account = cloudStaffAccounts.find(item => item.username === currentUsername);
+    if (account) {
+      account.username = result.username;
+      account.full_name = result.fullName;
+      account.role = result.role;
+      account.password_changed_at = result.passwordChangedAt;
+    }
+    cloudStaffAccounts.sort((left, right) => left.username.localeCompare(right.username));
+    const changes = [];
+    if (nameChanged) changes.push('name updated');
+    if (usernameChanged) changes.push(`username changed to ${newUsername}`);
+    if (roleChanged) changes.push(`role changed to ${role}`);
+    audit('STAFF ACCOUNT UPDATED', currentUsername, changes.join('; ') || 'account saved');
+    if (isCurrentUser && usernameChanged) {
+      cloudBlockOffline(currentUsername);
+      await logout();
+      appAlert('Your username changed. Log in again online using the updated username and your current password.');
+      return;
+    }
+    if (isCurrentUser) user.name = result.fullName;
+    render();
+    const reLoginRequired = usernameChanged || roleChanged;
+    appAlert(reLoginRequired
+      ? `Account updated. Ask the staff member to sign in online again${usernameChanged ? ` with ${newUsername}` : ''}.`
+      : 'Staff account updated.');
+  } catch (error) {
+    appAlert(error.message || 'Could not update the staff account.');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function toggleCloudStaffActive(username) {
+  if (!user || user.role !== 'admin') return appAlert('Only the administrator can change cloud account status.');
+  const account = cloudStaffAccounts.find(item => item.username === username);
+  if (!account) return appAlert('This staff account is no longer in the list. Refresh and try again.');
+  const active = !account.active;
+  const action = active ? 'activate' : 'deactivate';
+  const warning = active
+    ? `Allow ${account.full_name} (${username}) to sign in again?`
+    : `Block ${account.full_name} (${username}) from using the cloud app? Billing and audit records will remain.`;
+  showAppConfirmation(`${active ? 'Activate' : 'Deactivate'} account?`, warning, async () => {
+    try {
+      const result = await cloudSetStaffActive(username, active);
+      account.active = result.active;
+      audit(active ? 'STAFF ACCOUNT ACTIVATED' : 'STAFF ACCOUNT DEACTIVATED', username);
+      render();
+      appAlert(`Cloud account ${username} ${active ? 'activated' : 'deactivated'}.`);
+    } catch (error) {
+      appAlert(error.message || `Could not ${action} the cloud account.`);
+    }
+  });
+}
+
+function deleteCloudStaffAccount(username) {
+  if (!user || user.role !== 'admin') return appAlert('Only the administrator can delete cloud accounts.');
+  const account = cloudStaffAccounts.find(item => item.username === username);
+  if (!account) return appAlert('This staff account is no longer in the list. Refresh and try again.');
+  if (account.username === user.username) return appAlert('You cannot delete your own account.');
+  showAppConfirmation(
+    'Delete cloud account?',
+    `Permanently remove ${account.full_name} (${username}) from cloud sign-in? Billing and audit records will remain.`,
+    async () => {
+      try {
+        await cloudDeleteStaffAccount(username);
+        cloudStaffAccounts = cloudStaffAccounts.filter(item => item.username !== username);
+        audit('STAFF ACCOUNT DELETED', username, `role ${account.role}`);
+        render();
+        appAlert(`Cloud account ${username} was deleted.`);
+      } catch (error) {
+        appAlert(error.message || 'Could not delete the cloud account.');
+      }
+    }
+  );
 }
 
 /* ---------------------------------------------------------- Audit log */
@@ -259,7 +477,7 @@ VIEWS.profile = () => {
   try { accepted = JSON.parse(localStorage.getItem(TERMS_ACCEPTANCE_KEY) || '[]').filter(a => a.username === user.username).pop(); } catch (e) { /* ignore */ }
   const mine = DATA.audit.filter(e => e.user === user.username).slice(-15).reverse()
     .map(e => `<tr><td>${esc(fmtDateTime(e.ts))}</td><td>${esc(e.action)}</td><td>${esc(e.target)}</td><td class="${e.ok ? 'Paid' : 'Unpaid'}">${e.ok ? 'OK' : 'Failed'}</td></tr>`).join('');
-  const pw = (id, label, auto, placeholder) => `<label for="${id}">${label}</label><div class="password-field profile-password"><input id="${id}" type="password" autocomplete="${auto}" minlength="8" maxlength="10" placeholder="${placeholder}" oninput="$('#profileMsg').textContent=''"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('${id}',this)">${passwordVisibilityIcon(false)}</button></div>`;
+  const pw = (id, label, auto, placeholder) => `<label for="${id}">${label}</label><div class="password-field profile-password"><input id="${id}" type="password" autocomplete="${auto}" minlength="8" maxlength="72" placeholder="${placeholder}" oninput="$('#profileMsg').textContent=''"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('${id}',this)">${passwordVisibilityIcon(false)}</button></div>`;
   return `<div class="card"><h3>My profile</h3><div class="tw"><table>
       <tr><th>Name</th><td>${esc(user.name)}</td></tr>
       <tr><th>Role</th><td>${esc(roleName(user.role))}</td></tr>
@@ -269,7 +487,7 @@ VIEWS.profile = () => {
       <tr><th>Terms &amp; Privacy Notice</th><td>${accepted ? `accepted ${esc(fmtDateTime(accepted.acceptedAt))} (version ${esc(accepted.version)})` : '<span class="mut">no record</span>'}</td></tr>
     </table></div></div>
     <div class="card"><h3>Change my password</h3>
-      ${pw('pf0', 'Current password', 'current-password', 'Current password')}${pw('pf1', 'New password (8–10 characters)', 'new-password', 'New password')}${pw('pf2', 'Repeat new password', 'new-password', 'Repeat new password')}
+      ${pw('pf0', 'Current password', 'current-password', 'Current password')}${pw('pf1', 'New password (8–72 characters)', 'new-password', 'New password')}${pw('pf2', 'Repeat new password', 'new-password', 'Repeat new password')}
       <p id="profileMsg" class="form-error" role="alert" aria-live="polite"></p>
       <button class="p" onclick="changeOwnPassword()">Save new password</button></div>
     <div class="card"><h3>My recent activity</h3><div class="tw"><table><tr><th>When</th><th>Action</th><th>Target</th><th>Result</th></tr>
@@ -285,7 +503,7 @@ async function changeOwnPassword() {
   }
   const current = $('#pf0').value, next = $('#pf1').value, again = $('#pf2').value;
   if (!current || !next || !again) return fail('Fill in all three password fields.');
-  if (next.length < 8 || next.length > 10) return fail('The new password must be 8–10 characters.');
+  if (next.length < 8 || next.length > 72) return fail('The new password must be 8–72 characters.');
   if (next === current) return fail('The new password must be different from the current one.');
   if (next !== again) return fail('The two new passwords do not match.');
   try {
@@ -296,11 +514,18 @@ async function changeOwnPassword() {
       DATA,
       cloudRevision
     );
-    staffInfo(user.role).passwordChangedAt = new Date().toISOString();
+    let timestampWarning = '';
+    try {
+      const result = await cloudMarkOwnPasswordChanged();
+      staffInfo(user.role).passwordChangedAt = result.passwordChangedAt || new Date().toISOString();
+    } catch (error) {
+      timestampWarning = `Password changed, but its date could not be recorded: ${error.message || 'try again later.'}`;
+      staffInfo(user.role).passwordChangedAt = new Date().toISOString();
+    }
     audit('PASSWORD CHANGED', user.username);
     ['pf0', 'pf1', 'pf2'].forEach(id => { $('#' + id).value = ''; });
-    msg.className = 'form-success';
-    msg.textContent = 'Cloud password changed.';
+    msg.className = timestampWarning ? 'form-error' : 'form-success';
+    msg.textContent = timestampWarning || 'Cloud password changed.';
   } catch (error) {
     fail(error.message || 'Could not change the cloud password.');
   }

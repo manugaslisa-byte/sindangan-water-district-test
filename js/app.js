@@ -104,8 +104,8 @@ async function login(event) {
   }
   const username = $('#u').value.trim().toLowerCase();
   const password = $('#w').value;
-  if (username.length < 5 || username.length > 15 || password.length < 8 || password.length > 10) {
-    loginError = 'Username must be 5–15 characters and password must be 8–10 characters.';
+  if (username.length < 5 || username.length > 15 || password.length < 8 || password.length > 72) {
+    loginError = 'Username must be 5–15 characters and password must be 8–72 characters.';
     render();
     return;
   }
@@ -334,7 +334,7 @@ function render() {
       <form onsubmit="login(event)" novalidate>
         <label>Username<input id="u" autocomplete="username" minlength="5" maxlength="15" required onkeydown="handleLoginKeydown(event)" oninput="loginError='';$('#loginError').textContent=''"></label>
         <label for="w">Password</label>
-        <div class="password-field login-password"><input id="w" type="password" autocomplete="current-password" minlength="8" maxlength="10" required onkeydown="handleLoginKeydown(event)" oninput="loginError='';$('#loginError').textContent=''"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('w',this)">${passwordVisibilityIcon(false)}</button></div>
+        <div class="password-field login-password"><input id="w" type="password" autocomplete="current-password" minlength="8" maxlength="72" required onkeydown="handleLoginKeydown(event)" oninput="loginError='';$('#loginError').textContent=''"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('w',this)">${passwordVisibilityIcon(false)}</button></div>
         <label class="terms-accept"><input id="termsAccepted" type="checkbox" required onchange="loginError='';$('#loginError').textContent=''">
           <span>I have read and agree to the <button type="button" class="terms-link" onclick="openTerms()">Terms &amp; Conditions</button>.</span>
         </label>

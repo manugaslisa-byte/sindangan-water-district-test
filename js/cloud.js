@@ -365,6 +365,30 @@ async function cloudSaveState(payload, expectedRevision) {
   return cloudInvoke({ action: 'save', payload, expectedRevision });
 }
 
+async function cloudCreateStaffAccount(staff) {
+  return cloudInvoke({ action: 'create-staff', ...staff });
+}
+
+async function cloudListStaffAccounts() {
+  return cloudInvoke({ action: 'list-staff' });
+}
+
+async function cloudUpdateStaffAccount(currentUsername, newUsername, fullName, role) {
+  return cloudInvoke({ action: 'update-staff', currentUsername, newUsername, fullName, role });
+}
+
+async function cloudSetStaffActive(username, active) {
+  return cloudInvoke({ action: 'set-staff-active', username, active });
+}
+
+async function cloudDeleteStaffAccount(username) {
+  return cloudInvoke({ action: 'delete-staff', username });
+}
+
+async function cloudMarkOwnPasswordChanged() {
+  return cloudInvoke({ action: 'mark-password-changed' });
+}
+
 async function cloudChangePassword(currentPassword, newPassword) {
   const session = cloudReadSession();
   if (!session) throw new Error('Your cloud session has expired. Please log in again.');
