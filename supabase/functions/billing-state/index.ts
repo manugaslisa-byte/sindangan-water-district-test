@@ -60,7 +60,7 @@ function visiblePayload(payload: BillingPayload, profile: Record<string, any>): 
   const audit = payload.audit.filter((entry) =>
     !!entry && typeof entry === "object" && (entry as Record<string, unknown>).user === profile.username
   );
-  const result = {
+  const result: BillingPayload = {
     customers: [],
     bills: [],
     payments: [],
@@ -70,7 +70,7 @@ function visiblePayload(payload: BillingPayload, profile: Record<string, any>): 
     staff: {},
     loginFails: {},
     config: payload.config,
-  } as Record<string, any>;
+  };
   for (const key of readKeys[profile.role] || []) result[key] = payload[key] || [];
   if (profile.role === "admin") {
     result.audit = payload.audit;
@@ -81,18 +81,133 @@ function visiblePayload(payload: BillingPayload, profile: Record<string, any>): 
   return result;
 }
 
-function mergePayload(current: BillingPayload, incoming: BillingPayload, profile: Record<string, any>): BillingPayload {
-  if (profile.role === "admin") return incoming;
-  const merged = structuredClone(current);
-  for (const key of writeKeys[profile.role] || []) merged[key] = incoming[key];
-  for (const key of configWriteKeys[profile.role] || []) {
-    if (Object.prototype.hasOwnProperty.call(incoming.config, key)) {
-      merged.config[key] = incoming.config[key];
+const arrayRecordKeys: Record<string, string> = {
+  customers: "account",
+  bills: "no",
+  payments: "or",
+  remittances: "id",
+  deposits: "id",
+};
+
+function sameValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function mergeRecordArray(
+  key: string,
+  base: unknown[],
+  current: unknown[],
+  incoming: unknown[],
+): { records: unknown[]; conflicts: string[] } {
+  const recordKey = arrayRecordKeys[key];
+  if (!recordKey) return { records: incoming, conflicts: [key] };
+  const toMap = (records: unknown[]) => {
+    const recordsById = new Map<string, Record<string, unknown>>();
+    for (const record of records) {
+      if (!record || typeof record !== "object" || Array.isArray(record)
+        || !Object.prototype.hasOwnProperty.call(record, recordKey)) {
+        throw new Error(`Invalid ${key} record: missing ${recordKey}.`);
+      }
+      recordsById.set(
+        String((record as Record<string, unknown>)[recordKey]),
+        record as Record<string, unknown>,
+      );
+    }
+    return recordsById;
+  };
+  const baseById = toMap(base);
+  const currentById = toMap(current);
+  const incomingById = toMap(incoming);
+  const merged = new Map(currentById);
+  const conflicts: string[] = [];
+
+  for (const id of new Set([...baseById.keys(), ...incomingById.keys()])) {
+    const original = baseById.get(id);
+    const local = incomingById.get(id);
+    const remote = currentById.get(id);
+
+    if (!original) {
+      if (local && remote && !sameValue(local, remote)) conflicts.push(`${key}:${id}`);
+      else if (local && !remote) merged.set(id, local);
+      continue;
+    }
+
+    if (!local) {
+      if (!remote || sameValue(original, remote)) merged.delete(id);
+      else conflicts.push(`${key}:${id}`);
+      continue;
+    }
+    if (!remote) {
+      if (!sameValue(original, local)) conflicts.push(`${key}:${id}`);
+      continue;
+    }
+
+    const result = { ...remote };
+    const fields = new Set([...Object.keys(original), ...Object.keys(local), ...Object.keys(remote)]);
+    for (const field of fields) {
+      const hadOriginal = Object.prototype.hasOwnProperty.call(original, field);
+      const hasLocal = Object.prototype.hasOwnProperty.call(local, field);
+      const hasRemote = Object.prototype.hasOwnProperty.call(remote, field);
+      const originalValue = original[field];
+      const localValue = local[field];
+      const remoteValue = remote[field];
+      const localChanged = hadOriginal !== hasLocal || !sameValue(originalValue, localValue);
+      const remoteChanged = hadOriginal !== hasRemote || !sameValue(originalValue, remoteValue);
+      if (!localChanged) continue;
+      if (remoteChanged && (hasLocal !== hasRemote || !sameValue(localValue, remoteValue))) {
+        conflicts.push(`${key}:${id}.${field}`);
+        continue;
+      }
+      if (hasLocal) result[field] = localValue;
+      else delete result[field];
+    }
+    merged.set(id, result);
+  }
+  return { records: [...merged.values()], conflicts };
+}
+
+function mergePayload(
+  base: BillingPayload,
+  current: BillingPayload,
+  incoming: BillingPayload,
+  profile: Record<string, any>,
+): { payload: BillingPayload; conflicts: string[] } {
+  const merged = structuredClone(current) as BillingPayload;
+  const allowedArrays = profile.role === "admin" ? Object.keys(arrayRecordKeys) : writeKeys[profile.role] || [];
+  const conflicts: string[] = [];
+
+  for (const key of allowedArrays) {
+    const baseRecords = Array.isArray(base[key]) ? base[key] as unknown[] : [];
+    const currentRecords = Array.isArray(current[key]) ? current[key] as unknown[] : [];
+    const incomingRecords = Array.isArray(incoming[key]) ? incoming[key] as unknown[] : [];
+    const result = mergeRecordArray(key, baseRecords, currentRecords, incomingRecords);
+    merged[key] = result.records;
+    conflicts.push(...result.conflicts);
+  }
+
+  const allowedConfig = profile.role === "admin"
+    ? Object.keys(incoming.config)
+    : configWriteKeys[profile.role] || [];
+  for (const key of allowedConfig) {
+    const hasBase = Object.prototype.hasOwnProperty.call(base.config, key);
+    const hasLocal = Object.prototype.hasOwnProperty.call(incoming.config, key);
+    const hasRemote = Object.prototype.hasOwnProperty.call(current.config, key);
+    const baseValue = base.config[key];
+    const localValue = incoming.config[key];
+    const remoteValue = current.config[key];
+    const localChanged = hasBase !== hasLocal || !sameValue(baseValue, localValue);
+    const remoteChanged = hasBase !== hasRemote || !sameValue(baseValue, remoteValue);
+    if (!localChanged) continue;
+    if (remoteChanged && (hasLocal !== hasRemote || !sameValue(localValue, remoteValue))) {
+      conflicts.push(`config.${key}`);
+    } else if (hasLocal) {
+      merged.config[key] = localValue;
+    } else {
+      delete merged.config[key];
     }
   }
-  const existingAudit = merged.audit.filter((entry) =>
-    !!entry && typeof entry === "object"
-  );
+
+  const existingAudit = merged.audit.filter((entry) => !!entry && typeof entry === "object");
   const seenIds = new Set(existingAudit.map((entry) => (entry as Record<string, unknown>).id));
   const newAudit = incoming.audit.filter((entry) =>
     !!entry && typeof entry === "object"
@@ -101,7 +216,19 @@ function mergePayload(current: BillingPayload, incoming: BillingPayload, profile
       && !seenIds.has((entry as Record<string, unknown>).id)
   );
   merged.audit = [...existingAudit, ...newAudit].slice(-5000);
-  return merged;
+
+  if (profile.role === "admin") {
+    for (const key of ["staff", "loginFails"]) {
+      if (!sameValue(base[key], incoming[key])) {
+        if (!sameValue(base[key], current[key]) && !sameValue(incoming[key], current[key])) {
+          conflicts.push(key);
+        } else {
+          merged[key] = incoming[key];
+        }
+      }
+    }
+  }
+  return { payload: merged, conflicts };
 }
 
 Deno.serve(async (request: Request) => {
@@ -571,6 +698,7 @@ Deno.serve(async (request: Request) => {
     return jsonResponse({ error: "Invalid save request." }, 400);
   }
   const incomingPayload = body.payload;
+  const basePayload = isBillingPayload(body.basePayload) ? body.basePayload : null;
 
   const currentResponse = await fetch(
     `${projectUrl}/rest/v1/billing_state?singleton=eq.true&select=payload,revision`,
@@ -585,31 +713,85 @@ Deno.serve(async (request: Request) => {
   if (current && !isBillingPayload(current.payload)) {
     return jsonResponse({ error: "Stored billing data is invalid." }, 500);
   }
-  const mergedPayload = current
-    ? mergePayload(current.payload, incomingPayload, profile)
-    : incomingPayload;
 
-  const saveResponse = await fetch(`${projectUrl}/rest/v1/rpc/save_billing_state`, {
-    method: "POST",
-    headers: adminHeaders,
-    body: JSON.stringify({
-      p_payload: mergedPayload,
-      p_expected_revision: body.expectedRevision,
-      p_actor: authUser.id,
-    }),
-  });
-  if (!saveResponse.ok) return jsonResponse({ error: "Could not save cloud data." }, 502);
-  const savedRows = await saveResponse.json();
-  if (!savedRows.length) {
-    const latestResponse = await fetch(
+  let latestCurrent = current;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!latestCurrent) {
+      if (profile.role !== "admin") {
+        return jsonResponse({ error: "The administrator must initialize cloud data first." }, 403);
+      }
+      if (body.expectedRevision !== 0) break;
+      const initialSave = await fetch(`${projectUrl}/rest/v1/rpc/save_billing_state`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          p_payload: incomingPayload,
+          p_expected_revision: 0,
+          p_actor: authUser.id,
+        }),
+      });
+      if (!initialSave.ok) return jsonResponse({ error: "Could not save cloud data." }, 502);
+      const initialRows = await initialSave.json();
+      if (initialRows.length) {
+        return jsonResponse({
+          state: {
+            revision: initialRows[0].revision,
+            payload: visiblePayload(incomingPayload, profile),
+          },
+        });
+      }
+    } else {
+      if (!basePayload && Number(latestCurrent.revision) !== body.expectedRevision) {
+        const latest = { ...latestCurrent, payload: visiblePayload(latestCurrent.payload, profile) };
+        return jsonResponse({ error: "conflict", latest }, 409);
+      }
+      const mergeResult = mergePayload(
+        basePayload || latestCurrent.payload,
+        latestCurrent.payload,
+        incomingPayload,
+        profile,
+      );
+      if (mergeResult.conflicts.length) {
+        const latest = { ...latestCurrent, payload: visiblePayload(latestCurrent.payload, profile) };
+        return jsonResponse({
+          error: "These same records changed on another device. Your local draft is preserved for review.",
+          conflicts: mergeResult.conflicts,
+          latest,
+        }, 409);
+      }
+      const saveResponse = await fetch(`${projectUrl}/rest/v1/rpc/save_billing_state`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          p_payload: mergeResult.payload,
+          p_expected_revision: Number(latestCurrent.revision),
+          p_actor: authUser.id,
+        }),
+      });
+      if (!saveResponse.ok) return jsonResponse({ error: "Could not save cloud data." }, 502);
+      const savedRows = await saveResponse.json();
+      if (savedRows.length) {
+        return jsonResponse({
+          state: {
+            revision: savedRows[0].revision,
+            payload: visiblePayload(mergeResult.payload, profile),
+          },
+        });
+      }
+    }
+
+    const retryResponse = await fetch(
       `${projectUrl}/rest/v1/billing_state?singleton=eq.true&select=payload,revision`,
       { headers: adminHeaders },
     );
-    const latestRow = latestResponse.ok ? (await latestResponse.json())[0] || null : null;
-    const latest = latestRow
-      ? { ...latestRow, payload: visiblePayload(latestRow.payload, profile) }
-      : null;
-    return jsonResponse({ error: "conflict", latest }, 409);
+    if (!retryResponse.ok) return jsonResponse({ error: "Could not reload cloud data after a concurrent update." }, 502);
+    latestCurrent = (await retryResponse.json())[0] || null;
+    if (latestCurrent && !isBillingPayload(latestCurrent.payload)) {
+      return jsonResponse({ error: "Stored billing data is invalid." }, 500);
+    }
   }
-  return jsonResponse({ state: { revision: savedRows[0].revision } });
+  const latest = latestCurrent
+    ? { ...latestCurrent, payload: visiblePayload(latestCurrent.payload, profile) }
+    : null;
+  return jsonResponse({ error: "Cloud data kept changing during sync. Retry when the connection is stable.", latest }, 409);
 });

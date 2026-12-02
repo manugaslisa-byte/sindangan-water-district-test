@@ -64,7 +64,7 @@ async function restoreSession() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
     user = cached.profile;
     tab = MENU[user.role].includes(saved.tab) ? saved.tab : 'dash';
-    cloudEnableWrites(DATA, cached.revision, user.username, true, cached.dirty);
+    cloudEnableWrites(DATA, cached.revision, user.username, true, cached.dirty, '', cached.basePayload);
     if (navigator.onLine) cloudScheduleRetry();
     touchActivity();
     loginError = '';
@@ -159,7 +159,7 @@ async function login(event) {
       const cached = await cloudOfflineSignIn(username, password);
       DATA = fixOldData(cached.payload);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
-      cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password);
+      cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password, cached.basePayload);
       saveTermsAcceptance(username, cached.profile.role);
       user = { username, name: cached.profile.full_name, role: cached.profile.role };
       tab = 'dash';

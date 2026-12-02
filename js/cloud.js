@@ -76,10 +76,11 @@ function cloudStoreLocalData(username, payload) {
   localStorage.setItem(CLOUD_DATA_KEY_PREFIX + username, JSON.stringify(payload));
 }
 
-function cloudStorePending(username, payload, baseRevision) {
+function cloudStorePending(username, payload, baseRevision, basePayload) {
   localStorage.setItem(cloudPendingKey(username), JSON.stringify({
     payload,
-    baseRevision
+    baseRevision,
+    basePayload: cloudClone(basePayload)
   }));
   cloudStoreLocalData(username, payload);
 }
@@ -158,6 +159,7 @@ async function cloudOfflineSignIn(username, password) {
   return {
     profile: { username: cached.username, full_name: cached.fullName, role: cached.role },
     payload,
+    basePayload: pending && pending.basePayload ? pending.basePayload : payload,
     revision: pending ? Number(pending.baseRevision) : Number(cached.revision),
     dirty: !!pending
   };
@@ -191,6 +193,7 @@ function cloudRestoreOfflineSession(username) {
   return {
     profile: { username: cached.username, full_name: cached.fullName, role: cached.role },
     payload,
+    basePayload: pending && pending.basePayload ? pending.basePayload : payload,
     revision: pending ? Number(pending.baseRevision) : Number(cached.revision),
     dirty: !!pending
   };
@@ -207,35 +210,41 @@ async function cloudResolvePendingState(username, result) {
   }
   const remoteRevision = Number(result.state.revision);
   const baseRevision = Number(pending.baseRevision);
-  if (remoteRevision === baseRevision) {
-    let saved;
-    try {
-      saved = await cloudSaveState(pending.payload, baseRevision);
-    } catch (error) {
-      if (error.status === 409) {
-        localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
-        localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
-        cloudBlockOffline(username);
-        throw new Error('Another device changed the cloud data during sync. Download the local draft to review it, then log in again.');
-      }
-      throw error;
-    }
-    result.state = { payload: pending.payload, revision: Number(saved.state.revision) };
-    cloudRevision = Number(saved.state.revision);
-    cloudBasePayload = cloudClone(pending.payload);
-    cloudUpdateOfflineRevision(username, pending.payload, cloudRevision);
-    cloudClearPending(username);
-    return result;
-  }
   if (JSON.stringify(result.state.payload) === JSON.stringify(pending.payload)) {
-    cloudUpdateOfflineRevision(username, pending.payload, remoteRevision);
+    cloudRevision = remoteRevision;
+    cloudBasePayload = cloudClone(result.state.payload);
+    cloudUpdateOfflineRevision(username, result.state.payload, remoteRevision);
     cloudClearPending(username);
     return result;
   }
-  localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
-  localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
-  cloudBlockOffline(username);
-  throw new Error('This device and the cloud both changed since the last sync. Download the local draft to review it, then log in again to load the cloud version.');
+  const basePayload = pending.basePayload
+    || (remoteRevision === baseRevision ? result.state.payload : null);
+  if (!basePayload) {
+    localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
+    localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
+    cloudBlockOffline(username);
+    throw new Error('This device has unsynchronized edits from an older app version. Download the draft to keep a copy, then log in again to load the cloud version.');
+  }
+  try {
+    const saved = await cloudSaveState(pending.payload, baseRevision, basePayload);
+    result.state = {
+      payload: saved.state.payload,
+      revision: Number(saved.state.revision)
+    };
+  } catch (error) {
+    if (error.status === 409) {
+      localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
+      localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
+      cloudBlockOffline(username);
+      throw new Error(error.message || 'The same records were changed on another device. Download the local draft to review it, then log in again.');
+    }
+    throw error;
+  }
+  cloudRevision = Number(result.state.revision);
+  cloudBasePayload = cloudClone(result.state.payload);
+  cloudUpdateOfflineRevision(username, result.state.payload, cloudRevision);
+  cloudClearPending(username);
+  return result;
 }
 
 function cloudUpdateSavingState() {
@@ -382,8 +391,8 @@ async function cloudGetRevision() {
   return cloudInvoke({ action: 'revision' });
 }
 
-async function cloudSaveState(payload, expectedRevision) {
-  return cloudInvoke({ action: 'save', payload, expectedRevision });
+async function cloudSaveState(payload, expectedRevision, basePayload) {
+  return cloudInvoke({ action: 'save', payload, expectedRevision, basePayload });
 }
 
 async function cloudCreateStaffAccount(staff) {
@@ -435,8 +444,8 @@ async function cloudChangePassword(currentPassword, newPassword) {
   if (!response.ok) throw new Error(cloudMessage(result, 'Could not change the cloud password.'));
 }
 
-function cloudEnableWrites(payload, revision, username, offline = false, dirty = false, password = '') {
-  cloudBasePayload = cloudClone(payload);
+function cloudEnableWrites(payload, revision, username, offline = false, dirty = false, password = '', basePayload = payload) {
+  cloudBasePayload = cloudClone(basePayload);
   cloudRevision = revision;
   cloudCurrentUsername = username;
   cloudOfflineMode = offline;
@@ -500,7 +509,7 @@ function cloudScheduleSave(payload) {
   cloudLatestPendingPayload = snapshot;
   cloudDirty = true;
   try {
-    cloudStorePending(cloudCurrentUsername, snapshot, cloudRevision);
+    cloudStorePending(cloudCurrentUsername, snapshot, cloudRevision, cloudBasePayload || snapshot);
   } catch (error) {
     cloudOfflineMode = true;
     appAlert('The offline changes could not be cached for later sync. Free device storage before continuing.', 'Unable to cache changes');
@@ -514,23 +523,26 @@ function cloudScheduleSave(payload) {
   cloudSaveQueue = cloudSaveQueue.then(async () => {
     if (!cloudWritesEnabled || cloudOfflineMode || !navigator.onLine) return;
     try {
-      const result = await cloudSaveState(snapshot, cloudRevision);
+      const basePayload = cloudClone(cloudBasePayload || snapshot);
+      const result = await cloudSaveState(snapshot, cloudRevision, basePayload);
       cloudRevision = Number(result.state.revision);
-      cloudBasePayload = cloudClone(snapshot);
+      cloudBasePayload = cloudClone(result.state.payload || snapshot);
       if (JSON.stringify(cloudLatestPendingPayload) === JSON.stringify(snapshot)) {
-        cloudUpdateOfflineRevision(cloudCurrentUsername, snapshot, cloudRevision);
+        DATA = fixOldData(cloudBasePayload);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
+        cloudUpdateOfflineRevision(cloudCurrentUsername, DATA, cloudRevision);
         cloudDirty = false;
         cloudLatestPendingPayload = null;
         cloudClearPending(cloudCurrentUsername);
       } else {
-        cloudStorePending(cloudCurrentUsername, cloudLatestPendingPayload, cloudRevision);
+        cloudStorePending(cloudCurrentUsername, cloudLatestPendingPayload, cloudRevision, cloudBasePayload);
         cloudUpdateOfflineRevision(cloudCurrentUsername, cloudLatestPendingPayload, cloudRevision);
       }
     } catch (error) {
       if (error.status === 409) {
         cloudEndSessionWithDraft(
           cloudLatestPendingPayload || snapshot,
-          'Another device saved changes while this device was offline. Your local draft is preserved. Download it to review, then log in again to load the cloud version.'
+          error.message || 'The same record was changed on another device. Your local draft is preserved for review.'
         );
       } else if (error.status === 401 || error.status === 403) {
         cloudEndSessionWithDraft(
@@ -647,23 +659,12 @@ async function cloudReconnect() {
     }
     const latest = cloudLatestPendingPayload || DATA;
     if (cloudDirty) {
-      const remoteRevision = Number(result.state.revision);
-      if (remoteRevision !== expectedRevision) {
-        if (JSON.stringify(result.state.payload) === JSON.stringify(latest)) {
-          cloudRevision = remoteRevision;
-        } else {
-          cloudEndSessionWithDraft(
-            latest,
-            'Another device changed the cloud data while this device was offline. Download the local draft to review it, then log in again to load the latest cloud data.'
-          );
-          return;
-        }
-      } else {
-        const saved = await cloudSaveState(latest, expectedRevision);
-        cloudRevision = Number(saved.state.revision);
-      }
-      cloudBasePayload = cloudClone(latest);
-      cloudUpdateOfflineRevision(cloudCurrentUsername, latest, cloudRevision);
+      const saved = await cloudSaveState(latest, expectedRevision, cloudBasePayload);
+      cloudRevision = Number(saved.state.revision);
+      DATA = fixOldData(saved.state.payload || latest);
+      cloudBasePayload = cloudClone(DATA);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
+      cloudUpdateOfflineRevision(cloudCurrentUsername, DATA, cloudRevision);
       cloudDirty = false;
       cloudLatestPendingPayload = null;
       cloudClearPending(cloudCurrentUsername);
@@ -689,7 +690,7 @@ async function cloudReconnect() {
     if (error.status === 409) {
       cloudEndSessionWithDraft(
         cloudLatestPendingPayload || DATA,
-        'Another device changed the cloud data while this device was offline. Download the local draft to review it, then log in again to load the latest cloud data.'
+        error.message || 'The same record was changed on another device. Your local draft is preserved for review.'
       );
     } else if (error.status === 403 || (error.status === 401 && cloudReconnectPassword)
       || (error.status === 400 && cloudReconnectPassword)) {

@@ -277,7 +277,7 @@ function saveData() {
 function audit(action, target = '', detail = '', ok = true, actor, role) {
   if (!DATA) return;
   DATA.audit.push({
-    id: Date.now().toString(36) + DATA.audit.length,
+    id: Date.now().toString(36) + DATA.audit.length + Math.random().toString(36).slice(2),
     ts: new Date().toISOString(),
     user: actor || (typeof user !== 'undefined' && user ? (user.username || user.role) : 'anonymous'),
     role: role || (typeof user !== 'undefined' && user ? user.role : '-'),
