@@ -178,11 +178,11 @@ function customerRows(query = '') {
 function addCustomerCard() {
   const onInput = 'oninput="clearConsumerValidation()"';
   const onNameInput = 'oninput="filterConsumerName(this);clearConsumerValidation()"';
-  const accountInput = 'oninput="formatConsumerAccountInput(this);clearConsumerValidation()"';
+  const accountInput = 'onkeydown="handleConsumerAccountKeydown(event,this)" oninput="formatConsumerAccountInput(this);clearConsumerValidation()"';
   const meterInput = 'oninput="filterConsumerNumber(this,false);clearConsumerValidation()"';
   const required = '<span class="required-mark" aria-hidden="true">*</span>';
   return `<div class="card"><h3>Add consumer</h3><div class="g">
-      <label>Account no. ${required}<input id="a1" placeholder="081-102-003" inputmode="numeric" ${accountInput}><span id="a1Hint" class="field-hint" aria-live="polite"></span></label>
+      <label>Account no. ${required}<input id="a1" placeholder="061-108-000" inputmode="numeric" ${accountInput}><span id="a1Hint" class="field-hint" aria-live="polite"></span></label>
       <div id="consumerIndividualName" class="consumer-name-fields">
         <label>First name ${required}<input id="a9" placeholder="Juan" autocomplete="given-name" ${onNameInput}><span id="a9Hint" class="field-hint" aria-live="polite"></span></label>
         <label>Last name ${required}<input id="a2" placeholder="Dela-cruz" autocomplete="family-name" ${onNameInput}><span id="a2Hint" class="field-hint" aria-live="polite"></span></label>
@@ -506,6 +506,28 @@ function formatConsumerAccountInput(field) {
   field.setSelectionRange(nextCursor, nextCursor);
   const hint = $('#' + field.id + 'Hint');
   if (hint) hint.textContent = original.replace(/[0-9-]/g, '') ? 'Invalid' : '';
+}
+
+function handleConsumerAccountKeydown(event, field) {
+  if (event.key !== 'Backspace' && event.key !== 'Delete') return;
+  const start = field.selectionStart;
+  const end = field.selectionEnd;
+  if (start !== end) return;
+
+  const backspaceAtSeparator = event.key === 'Backspace' && start > 0 && field.value[start - 1] === '-';
+  const deleteAtSeparator = event.key === 'Delete' && field.value[start] === '-';
+  if (!backspaceAtSeparator && !deleteAtSeparator) return;
+
+  const digits = field.value.replace(/\D/g, '');
+  const digitsBeforeCursor = field.value.slice(0, start).replace(/\D/g, '').length;
+  const removeIndex = event.key === 'Backspace' ? digitsBeforeCursor - 1 : digitsBeforeCursor;
+  if (removeIndex < 0 || removeIndex >= digits.length) return;
+
+  event.preventDefault();
+  field.value = digits.slice(0, removeIndex) + digits.slice(removeIndex + 1);
+  field.setSelectionRange(removeIndex, removeIndex);
+  formatConsumerAccountInput(field);
+  clearConsumerValidation();
 }
 
 function isLetterName(name) {
