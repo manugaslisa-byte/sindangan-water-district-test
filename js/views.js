@@ -178,7 +178,7 @@ function customerRows(query = '') {
 function addCustomerCard() {
   const onInput = 'oninput="clearConsumerValidation()"';
   const onNameInput = 'oninput="filterConsumerName(this);clearConsumerValidation()"';
-  const accountInput = 'oninput="filterConsumerNumber(this,true);clearConsumerValidation()"';
+  const accountInput = 'oninput="formatConsumerAccountInput(this);clearConsumerValidation()"';
   const meterInput = 'oninput="filterConsumerNumber(this,false);clearConsumerValidation()"';
   const required = '<span class="required-mark" aria-hidden="true">*</span>';
   return `<div class="card"><h3>Add consumer</h3><div class="g">
@@ -211,8 +211,7 @@ function uploadCard() {
       <button class="p" onclick="applyImport()">Import now</button>
       <button class="s" onclick="importPreview=null;render()">Cancel</button>` : '';
   return `<div class="card"><h3>Upload many consumers (CSV)</h3>
-      <p class="mut">Columns: account no., name, address, meter no., meter size, last reading, classification
-      (blank = Domestic/Government), zone (1 to 9). If last reading is blank, the consumer can be saved but cannot be billed until a previous reading is added. In Excel use Save As, then CSV. Format the columns as Text first so Excel does not turn 1/2 into a date.</p>
+      <p class="mut">CSV columns: account, name, address, meter no., size, last reading, classification (blank = Domestic/Government), zone (1–9). Blank reading can be added later but cannot be billed. Save as CSV; format columns as Text to keep 1/2 from becoming a date.</p>
       <button class="s" onclick="downloadTemplate()">Download template</button>
       <label>CSV file<input type="file" accept=".csv,text/csv" onchange="readCustomerFile(this.files[0])"></label>
       <label><input type="checkbox" ${importUpdateExisting ? 'checked' : ''} onchange="importUpdateExisting=this.checked">Update consumers that already exist</label>
@@ -404,7 +403,7 @@ function payConsumerAll(account) {
 }
 
 function addCustomer() {
-  const account = $('#a1').value.trim();
+  const account = $('#a1').value.trim().replace(/-+$/, '');
   const lastName = $('#a2').value.trim();
   const firstName = $('#a9').value.trim();
   const middleName = $('#a11').value.trim();
@@ -492,6 +491,21 @@ function filterConsumerNumber(field, allowHyphen) {
   field.value = filtered;
   const hint = $('#' + field.id + 'Hint');
   if (hint) hint.textContent = original === filtered ? '' : 'Invalid';
+}
+
+function formatConsumerAccountInput(field) {
+  const original = field.value;
+  const cursor = Number.isInteger(field.selectionStart) ? field.selectionStart : original.length;
+  const digitsBeforeCursor = original.slice(0, cursor).replace(/\D/g, '').length;
+  const digits = original.replace(/\D/g, '');
+  const groups = digits.match(/.{1,3}/g) || [];
+  let formatted = groups.join('-');
+  if (digits.length === 3 || digits.length === 6) formatted += '-';
+  field.value = formatted;
+  const nextCursor = digitsBeforeCursor + Math.floor(digitsBeforeCursor / 3);
+  field.setSelectionRange(nextCursor, nextCursor);
+  const hint = $('#' + field.id + 'Hint');
+  if (hint) hint.textContent = original.replace(/[0-9-]/g, '') ? 'Invalid' : '';
 }
 
 function isLetterName(name) {
