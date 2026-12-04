@@ -1,6 +1,6 @@
 /* sw.js - service worker: makes the app work offline.
    Network first (so updates arrive when online), cached copy when offline. */
-const CACHE = 'swd-billing-v73';
+const CACHE = 'swd-billing-v79';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
   'js/cloud-config.js', 'js/cloud.js',

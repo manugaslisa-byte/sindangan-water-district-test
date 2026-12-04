@@ -175,6 +175,15 @@ function customerRows(query = '') {
     .join('');
 }
 
+function showCustomerInList(account) {
+  render();
+  const search = $('#customerSearch');
+  if (!search) return;
+  search.value = account;
+  $('#custRows').innerHTML = customerRows(account);
+  search.closest('.card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 function addCustomerCard() {
   const onInput = 'oninput="clearConsumerValidation()"';
   const onNameInput = 'oninput="filterConsumerName(this);clearConsumerValidation()"';
@@ -223,7 +232,8 @@ VIEWS.customers = () => {
   return `
     ${user.role === 'admin' ? addCustomerCard() + uploadCard() : ''}
     <div class="card"><h3>Consumers (${DATA.customers.length})</h3>
-      <input placeholder="Search name or account" oninput="$('#custRows').innerHTML = customerRows(this.value)">
+      ${DATA.customers.length > 300 ? '<p class="mut">Showing up to 300 consumers. Search by account or name to find others.</p>' : ''}
+      <input id="customerSearch" placeholder="Search name or account" oninput="$('#custRows').innerHTML = customerRows(this.value)">
       <div class="tw"><table><tr><th>Account</th><th>Name</th><th>Address</th><th>Meter</th><th>Classification</th><th>Connection start date</th><th>Last reading</th><th></th></tr>
       <tbody id="custRows">${customerRows()}</tbody></table></div></div>`;
 };
@@ -457,7 +467,7 @@ function addCustomer() {
   }
   if (message) return showConsumerValidation(message, invalid);
   clearConsumerValidation();
-  DATA.customers.push({
+  const newCustomer = {
     account,
     name: name.toUpperCase(),
     ...(isCommercial ? { businessName: name.toUpperCase() } : {
@@ -467,9 +477,10 @@ function addCustomer() {
     }),
     address: address.toUpperCase(), meter, size: size || '1/2', connectionStartDate,
     classification, lastReading: Number(reading), zone
-  });
+  };
+  DATA.customers.push(newCustomer);
   audit('CONSUMER ADDED', account, name.toUpperCase());
-  render();
+  showCustomerInList(account);
 }
 
 function toggleConsumerNameFields() {

@@ -305,10 +305,10 @@ function cloudUpdateSavingState() {
   const status = document.getElementById('cloudStatus');
   if (!status) return;
   status.textContent = !navigator.onLine
-    ? (cloudDirty ? 'No internet — changes saved on this device' : 'No internet — viewing saved data')
+    ? (cloudDirty ? 'Saved on this device; will sync when online' : 'No internet — viewing saved data')
     : cloudOfflineMode
-      ? 'Changes saved on this device; waiting to be sent'
-      : cloudDirty ? 'Changes waiting to be sent' : 'All changes saved online';
+      ? 'Saved on this device; cloud sync will retry automatically'
+      : cloudDirty ? 'Saved on this device; syncing to cloud' : 'All changes saved online';
 }
 
 async function cloudHandleChangedStaffAccount(profile, state, basePayload) {
@@ -1023,4 +1023,4 @@ window.addEventListener('online', () => {
     cloudWarmNumberRangesWithNotice();
   }
 });
-window.setInterval(cloudPollForChanges, 20000);
+window.setInterval(cloudPollForChanges, 5000);
