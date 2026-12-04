@@ -1,9 +1,11 @@
 create table if not exists public.staff_profiles (
   user_id uuid primary key references auth.users (id) on delete cascade,
   username text not null unique
-    check (username = lower(username) and username ~ '^[a-z0-9._-]{5,15}$'),
+    constraint staff_profiles_username_check
+    check (username = lower(username) and username ~ '^[a-z0-9._-]{4,30}$'),
   full_name text not null,
   role text not null check (role in ('admin', 'cashier', 'reader', 'teller')),
+  assigned_zones text[] not null default '{}',
   active boolean not null default true,
   password_changed_at timestamptz,
   created_at timestamptz not null default now()
@@ -11,6 +13,16 @@ create table if not exists public.staff_profiles (
 
 alter table public.staff_profiles
   add column if not exists password_changed_at timestamptz;
+
+alter table public.staff_profiles
+  add column if not exists assigned_zones text[] not null default '{}';
+
+alter table public.staff_profiles
+  drop constraint if exists staff_profiles_username_check;
+
+alter table public.staff_profiles
+  add constraint staff_profiles_username_check
+  check (username = lower(username) and username ~ '^[a-z0-9._-]{4,30}$');
 
 alter table public.staff_profiles enable row level security;
 
@@ -37,3 +49,5 @@ alter table public.billing_state enable row level security;
 
 revoke all on table public.billing_state from anon, authenticated;
 grant all on table public.billing_state to service_role;
+
+notify pgrst, 'reload schema';

@@ -35,14 +35,31 @@ const TAB_NAMES = {
    The login is kept in sessionStorage: it survives a refresh, and it is
    erased when the user logs out or closes the tab / the installed app. */
 const SESSION_KEY = 'swd-session';
-const TERMS_VERSION = '2.0';
+const TERMS_VERSION = '2.1';
 const TERMS_ACCEPTANCE_KEY = 'swd-terms-acceptance';
 
 function saveSession() {
   try {
-    if (user) sessionStorage.setItem(SESSION_KEY, JSON.stringify({ user, tab }));
+    if (user) sessionStorage.setItem(SESSION_KEY, JSON.stringify({
+      user,
+      tab,
+      consumerRecordAccount,
+      selectedAccount: tab === 'read' ? selected : null,
+      lastBillNo: tab === 'read' && lastBill ? lastBill.no : null
+    }));
     else sessionStorage.removeItem(SESSION_KEY);
   } catch (e) { /* storage blocked: the user simply logs in again after a refresh */ }
+}
+
+function restoreReadingSelection(saved) {
+  selected = null;
+  lastBill = null;
+  if (tab !== 'read' || !saved.selectedAccount) return;
+  const customer = DATA.customers.find(item => item.account === saved.selectedAccount);
+  if (!customer || zoneOf(customer) !== currentZone()) return;
+  selected = customer.account;
+  lastBill = DATA.bills.find(bill =>
+    bill.account === customer.account && bill.no === saved.lastBillNo) || null;
 }
 
 async function restoreSession() {
@@ -58,12 +75,16 @@ async function restoreSession() {
   const restoreOffline = () => {
     const cached = cloudRestoreOfflineSession(saved.user.username);
     if (cached.profile.username !== saved.user.username || !MENU[cached.profile.role]) {
-      throw new Error('The saved offline staff profile is invalid. Connect to the internet and log in again.');
+      throw new Error('The saved account details are not valid. Connect to the internet and sign in again.');
     }
     DATA = fixOldData(cached.payload);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
     user = cached.profile;
     tab = MENU[user.role].includes(saved.tab) ? saved.tab : 'dash';
+    restoreReadingSelection(saved);
+    consumerRecordAccount = tab === 'customers'
+      && DATA.customers.some(customer => customer.account === saved.consumerRecordAccount)
+      ? saved.consumerRecordAccount : null;
     cloudEnableWrites(DATA, cached.revision, user.username, true, cached.dirty, '', cached.basePayload);
     if (navigator.onLine) cloudScheduleRetry();
     touchActivity();
@@ -74,7 +95,7 @@ async function restoreSession() {
     try {
       restoreOffline();
     } catch (error) {
-      loginError = error.message || 'Could not restore the saved offline session.';
+      loginError = error.message || 'Could not open the saved sign-in. Please sign in again.';
     }
     return;
   }
@@ -83,32 +104,38 @@ async function restoreSession() {
   try {
     const result = await cloudResolvePendingState(saved.user.username, await cloudLoadState());
     if (!result.state || !result.profile || !MENU[result.profile.role]) {
-      throw new Error('Your cloud account has no billing data or a valid staff profile.');
+      throw new Error('Your account has no billing records or valid staff details. Contact the administrator.');
     }
     DATA = fixOldData(result.state.payload);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
     user = {
       username: result.profile.username,
       name: result.profile.full_name,
-      role: result.profile.role
+      role: result.profile.role,
+      assignedZones: Array.isArray(result.profile.assigned_zones) ? result.profile.assigned_zones : undefined
     };
     tab = saved && saved.user && saved.user.username === user.username && MENU[user.role].includes(saved.tab)
       ? saved.tab : 'dash';
+    restoreReadingSelection(saved);
+    consumerRecordAccount = tab === 'customers'
+      && DATA.customers.some(customer => customer.account === saved.consumerRecordAccount)
+      ? saved.consumerRecordAccount : null;
     cloudEnableWrites(DATA, Number(result.state.revision), user.username);
     touchActivity();
+    cloudWarmNumberRangesWithNotice();
   } catch (error) {
     if (!error.status || error.status >= 500) {
       try {
         restoreOffline();
         return;
       } catch (offlineError) {
-        loginError = offlineError.message || error.message || 'Could not restore the saved offline session.';
+        loginError = offlineError.message || error.message || 'Could not open the saved sign-in. Please sign in again.';
         return;
       }
     }
     cloudClearSession();
     sessionStorage.removeItem(SESSION_KEY);
-    loginError = error.message || 'Could not restore the cloud session. Please log in again.';
+    loginError = error.message || 'Could not restore your sign-in. Please sign in again.';
   }
 }
 
@@ -140,8 +167,9 @@ async function login(event) {
   }
   const username = $('#u').value.trim().toLowerCase();
   const password = $('#w').value;
-  if (username.length < 5 || username.length > 15 || password.length < 8 || password.length > 72) {
-    loginError = 'Username must be 5–15 characters and password must be 8–72 characters.';
+  if (username.length < 4 || username.length > 30 || !/^[a-z0-9._-]+$/.test(username)
+    || password.length < 8 || password.length > 72) {
+    loginError = 'Username must be 4–30 characters (letters, numbers, dot, underscore, or hyphen) and password must be 8–72 characters.';
     render();
     return;
   }
@@ -152,7 +180,7 @@ async function login(event) {
     return;
   }
   loginPending = true;
-  loginError = navigator.onLine ? 'Connecting to the cloud…' : 'Checking saved offline login…';
+  loginError = navigator.onLine ? 'Logging in…' : 'Checking saved sign-in…';
   render();
   if (!navigator.onLine) {
     try {
@@ -161,7 +189,12 @@ async function login(event) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
       cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password, cached.basePayload);
       saveTermsAcceptance(username, cached.profile.role);
-      user = { username, name: cached.profile.full_name, role: cached.profile.role };
+      user = {
+        username,
+        name: cached.profile.full_name,
+        role: cached.profile.role,
+        assignedZones: Array.isArray(cached.profile.assigned_zones) ? cached.profile.assigned_zones : undefined
+      };
       tab = 'dash';
       pageHistory = [];
       touchActivity();
@@ -180,20 +213,20 @@ async function login(event) {
     await cloudSignIn(username, password);
     const result = await cloudResolvePendingState(username, await cloudLoadState());
     if (!result.profile || result.profile.username !== username || !MENU[result.profile.role]) {
-      throw new Error('The cloud account is missing a valid staff profile.');
+      throw new Error('This account has no valid staff details. Contact the administrator.');
     }
 
     let revision;
     if (!result.state) {
       if (result.profile.role !== 'admin') {
-        throw new Error('The administrator must upload the initial billing data before staff can log in.');
+        throw new Error('The administrator must add the billing records before staff can sign in.');
       }
       const uploadLocalData = window.confirm(
-        `The cloud database is empty. Upload ${DATA.customers.length} consumers, ${DATA.bills.length} bills, ${DATA.payments.length} payments, and the other billing records from this device? Only continue on the device with the correct data.`
+        `There are no billing records online yet. Send the records from this device to the online system? This includes ${DATA.customers.length} consumers, ${DATA.bills.length} bills, ${DATA.payments.length} payments, and other billing records. Continue only on the device with the correct data.`
       );
       if (!uploadLocalData) {
         await cloudSignOut();
-        loginError = 'Initial data upload was canceled. No data was sent to Supabase.';
+        loginError = 'Initial data upload was canceled. No data was uploaded.';
         return;
       }
       DATA = fixOldData(JSON.parse(JSON.stringify(DATA)));
@@ -203,7 +236,7 @@ async function login(event) {
       DATA = fixOldData(result.state.payload);
       if (!Array.isArray(DATA.customers) || !Array.isArray(DATA.bills)
         || !Array.isArray(DATA.payments) || !DATA.config || !Array.isArray(DATA.config.rates)) {
-        throw new Error('The cloud billing data is incomplete or invalid.');
+        throw new Error('Some billing records are missing or incorrect. Contact the administrator.');
       }
       revision = Number(result.state.revision);
     }
@@ -213,15 +246,21 @@ async function login(event) {
     saveTermsAcceptance(username, result.profile.role);
 
     loginError = '';
-    user = { username, name: result.profile.full_name, role: result.profile.role };
+    user = {
+      username,
+      name: result.profile.full_name,
+      role: result.profile.role,
+      assignedZones: Array.isArray(result.profile.assigned_zones) ? result.profile.assigned_zones : undefined
+    };
     tab = 'dash';
     pageHistory = [];
     touchActivity();
     recordLoginSuccess({ username, role: result.profile.role });
     saveSession();
+    cloudWarmNumberRangesWithNotice();
   } catch (error) {
     cloudClearSession();
-    loginError = error.message || 'Could not connect to Supabase. Check the internet and try again.';
+    loginError = error.message || 'Could not complete your login. Check your internet connection and try again.';
   } finally {
     loginPending = false;
     render();
@@ -322,12 +361,12 @@ function go(name) {
   if (!MENU[user.role].includes(name)) return;
   if (name !== tab) rememberCurrentPage();
   tab = name;
-  saveSession();
   selected = lastBill = lastReceipt = selectedBillNo = null;
   lastBulkReceipts = [];
   payAllOutstanding = false;
   reprintText = '';
   consumerRecordAccount = null;
+  saveSession();
   render();
 }
 
@@ -364,23 +403,32 @@ const installButton = () => installEvent
 /* ---------- draw the page ---------- */
 function render() {
   const app = $('#app');
+  if (sessionRestoring) {
+    app.setAttribute('inert', '');
+    app.setAttribute('aria-busy', 'true');
+  } else {
+    app.removeAttribute('inert');
+    app.removeAttribute('aria-busy');
+  }
   if (!user) {                                          // login screen
     if (sessionRestoring) {
-      app.innerHTML = '<div id="login" class="card"><h3>SWD Portable Billing</h3><p class="mut">Restoring your session…</p></div>';
       return;
     }
+    const loginErrorClass = loginPending ? 'form-status' : 'form-error';
+    const timeoutNoticeClass = loginError.startsWith('You were logged out after ')
+      ? ' login-timeout-notice' : '';
     app.innerHTML = `<div id="login" class="card"><h3>SWD Portable Billing</h3>
-      <p class="mut">Connect once to save offline access on this device. While offline, you can use the saved app and data; updates from the cloud appear after reconnecting. Offline changes sync when internet returns.</p>
+      <p class="mut">Sindangan Water District. Log in with your account.</p>
       <form onsubmit="login(event)" novalidate>
-        <label>Username<input id="u" autocomplete="username" minlength="5" maxlength="15" required onkeydown="handleLoginKeydown(event)" oninput="loginError='';$('#loginError').textContent=''"></label>
+        <label>Username<input id="u" autocomplete="username" minlength="4" maxlength="30" required onkeydown="handleLoginKeydown(event)" oninput="loginError='';$('#loginError').textContent=''"></label>
         <label for="w">Password</label>
         <div class="password-field login-password"><input id="w" type="password" autocomplete="current-password" minlength="8" maxlength="72" required onkeydown="handleLoginKeydown(event)" oninput="loginError='';$('#loginError').textContent=''"><button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('w',this)">${passwordVisibilityIcon(false)}</button></div>
         <label class="terms-accept"><input id="termsAccepted" type="checkbox" required onchange="loginError='';$('#loginError').textContent=''">
           <span>I have read and agree to the <button type="button" class="terms-link" onclick="openTerms()">Terms &amp; Conditions</button>.</span>
         </label>
-        <p id="loginError" class="form-error" role="alert" aria-live="polite">${esc(loginError)}</p>
+        <p id="loginError" class="${loginErrorClass}${timeoutNoticeClass}" role="${loginPending ? 'status' : 'alert'}" aria-live="polite">${esc(loginError)}</p>
         <button class="p" type="submit" ${loginPending ? 'disabled' : ''}>${loginPending ? 'Connecting…' : 'Log in'}</button> ${installButton()}
-        ${localStorage.getItem(CLOUD_DRAFT_KEY) ? '<button type="button" class="s" onclick="cloudDownloadPendingDraft()">Download unsaved draft</button>' : ''}
+        ${localStorage.getItem(CLOUD_DRAFT_KEY) ? '<p class="mut" role="status">Saved changes are protected on this device. Sign in as an administrator to see backup options in Settings &gt; Backup. Do not clear this browser data.</p>' : ''}
       </form>
       <dialog id="termsDialog" aria-labelledby="termsTitle">
         <div class="terms-content">
@@ -391,7 +439,7 @@ function render() {
           <h3>2. Consumer information</h3>
           <p>The system stores consumer names, service addresses, account and meter numbers, connection dates, meter readings, usage, bills, and payment records. This information is used to provide and document water billing services. Enter only information needed for those purposes and keep it accurate.</p>
           <h3>3. Storage and sharing</h3>
-          <p>Authorized billing records are stored in the district's Supabase cloud database and synchronized when this app is online. Offline changes stay on this device until internet returns, and conflicting changes may need manual review. A local working copy and downloaded backups may also contain consumer information. Protect this device and any downloaded backups, and sign out when finished.</p>
+          <p>When you are connected to the internet, billing records are saved to the district's online system and shared with authorized users. If you work offline, changes are saved on this device and sent to the online system when you reconnect. If the same information changes on two devices, the app may pause that change to avoid overwriting data. Administrator backups are encrypted; keep the backup password private and sign out when finished.</p>
           <h3>4. User responsibilities</h3>
           <p>Keep your username and password confidential, sign out when finished, and do not access, change, copy, or disclose records unless your duties authorize it. Tell the administrator promptly if credentials or a device may have been exposed.</p>
           <h3>5. Privacy requests</h3>
@@ -410,7 +458,7 @@ function render() {
 
   const menu = MENU[user.role].map(t => `<button class="${t === tab ? 'on' : ''}" onclick="go('${t}')">${TAB_NAMES[t]}</button>`).join('');
   const backButton = pageHistory.length ? '<button type="button" onclick="goBack()">Back</button>' : '';
-  app.innerHTML = `<header><div><b>Sindangan Water District</b><small>${esc(user.name)} | <span id="cloudStatus"></span></small></div>
+  app.innerHTML = `<header><div><b>Sindangan Water District</b><small>${esc(roleName(user.role))} | <span id="cloudStatus"></span></small></div>
       <div class="header-actions">${installButton()}${backButton}<button onclick="logout()">Log out</button></div></header>
     <nav>${menu}</nav>
     <main class="${tab === 'records' ? 'records-main' : ''}">${VIEWS[tab]()}</main>
@@ -432,10 +480,19 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   navigator.serviceWorker.register('sw.js').catch(() => { /* offline mode just won't be available */ });
 }
 try {
-  sessionRestoring = Boolean(sessionStorage.getItem(SESSION_KEY));
+  const saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
+  if (saved && saved.user && saved.user.username && MENU[saved.user.role]) {
+    sessionRestoring = true;
+    user = saved.user;
+    tab = MENU[user.role].includes(saved.tab) ? saved.tab : 'dash';
+    consumerRecordAccount = tab === 'customers'
+      && DATA.customers.some(customer => customer.account === saved.consumerRecordAccount)
+      ? saved.consumerRecordAccount : null;
+  }
 } catch (e) { /* storage blocked: continue to the login screen */ }
 render();
 restoreSession().finally(() => {
+  if (sessionRestoring && !cloudWritesEnabled) user = null;
   sessionRestoring = false;
   render();
 });

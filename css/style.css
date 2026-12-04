@@ -43,6 +43,8 @@ pre{font:13px/1.3 var(--mono);background:#fff;color:#111;border:1px dashed #777;
 .big{font-size:26px;font-weight:700;color:var(--pri) }
 .mut{color:var(--mut) }
 .form-error{color:var(--red);font-weight:600;margin:8px 0 }
+#login #loginError.login-timeout-notice{font-size:13px;line-height:1.35 }
+.form-status{color:#397da8;font-weight:600;font-style:italic;margin:8px 0 }
 .form-success{color:var(--ok);font-weight:600;margin:8px 0 }
 .field-hint{display:block;color:var(--red);font-size:12px;font-weight:600 }
 .required-mark{color:var(--red);font-weight:700 }
@@ -64,6 +66,7 @@ pre{font:13px/1.3 var(--mono);background:#fff;color:#111;border:1px dashed #777;
 .settings-password input{padding:10px 42px 10px 10px }
 .staff-password>label{margin-bottom:3px }
 .staff-password input{font-size:13px }
+.generate-password-button{padding:5px 9px!important;font-size:13px!important;margin:5px 0 0!important }
 .profile-password input{font-size:13px }
 .date-picker{position:relative;margin-top:3px }
 .date-picker-control{position:relative }
@@ -86,10 +89,11 @@ pre{font:13px/1.3 var(--mono);background:#fff;color:#111;border:1px dashed #777;
 .date-picker-actions{display:flex;justify-content:space-between;margin-top:8px }
 .date-picker-actions button{padding:6px 10px;border:0;border-radius:4px;background:transparent;color:var(--pri);font:inherit;cursor:pointer }
 .printer-status{display:block;margin:10px 0 4px }
-.printer-help{margin-top:10px;padding:10px 12px;border:1px solid var(--bd);border-radius:6px;color:var(--ink) }
-.printer-help summary{color:var(--pri);font-weight:600;cursor:pointer }
+.printer-actions button.p,.printer-actions button.s{padding:7px 11px;font-size:13px;margin:6px 6px 0 0 }
+.printer-help{margin-top:8px;padding:8px 10px;border:1px solid var(--bd);border-radius:6px;color:var(--ink);font-size:13px }
+.printer-help summary{color:var(--pri);font-size:13px;font-weight:600;cursor:pointer }
 .printer-help ol{padding-left:22px }
-.printer-help li{margin:6px 0 }
+.printer-help li{margin:4px 0 }
 #termsDialog{width:min(720px,calc(100% - 24px));max-height:85vh;padding:0;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--ink) }
 #termsDialog::backdrop{background:rgba(0,0,0,.65) }
 .terms-content{padding:18px;overflow-y:auto;max-height:85vh }
@@ -110,7 +114,12 @@ td input { margin: 0; width: 84px; padding: 6px }
 .cloud-staff-table td input,.cloud-staff-table td select{height:38px;margin:0;padding:6px 8px;font-size:13px }
 .cloud-staff-table td input{width:125px;min-width:125px }
 .cloud-staff-table td select{width:150px;min-width:150px }
-.cloud-staff-table td button.s{margin:0 4px 0 0;padding:8px 12px;font-size:13px;line-height:1.2;white-space:nowrap }
+.cloud-staff-table td button.s{margin:2px 3px 2px 0;padding:5px 9px;font-size:13px;line-height:1.2;white-space:nowrap }
+.cloud-zone-assignment summary{cursor:pointer;min-width:110px }
+.cloud-zone-assignment>div{display:grid;grid-template-columns:repeat(3,minmax(75px,1fr));gap:4px;padding-top:6px }
+.cloud-staff-table .cloud-zone-assignment label{display:flex;align-items:center;gap:4px;white-space:nowrap }
+.cloud-staff-table .cloud-zone-assignment input{width:auto;min-width:0;height:auto;margin:0 }
+.cloud-staff-table td button.compact-staff-button{padding:5px 9px!important;font-size:13px!important;margin:2px 3px 2px 0!important;line-height:1.2 }
 
 /* ===== additions: settings hub, filters, printing ===== */
 .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 }
@@ -151,4 +160,4 @@ label.records-date{display:flex;align-items:center;gap:8px;margin:0;color:var(--
 }
 
 #app.cloud-saving{pointer-events:none;opacity:.72 }
-#app.cloud-saving::after{content:"Saving to cloud...";position:fixed;z-index:10000;top:12px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:20px;background:var(--pri);color:#fff;font-weight:600;box-shadow:0 2px 10px rgba(0,0,0,.25) }
+#app.cloud-saving::after{content:"Saving your changes...";position:fixed;z-index:10000;top:12px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:20px;background:var(--pri);color:#fff;font-weight:600;box-shadow:0 2px 10px rgba(0,0,0,.25) }

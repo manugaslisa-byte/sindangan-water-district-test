@@ -1,10 +1,13 @@
 const CLOUD_SESSION_KEY = 'swd-cloud-session-v1';
 const CLOUD_DRAFT_KEY = 'swd-cloud-conflict-draft-v1';
 const CLOUD_OFFLINE_AUTH_KEY = 'swd-cloud-offline-auth-v1';
+const CLOUD_REVIEW_DRAFT_KEY = 'swd-cloud-review-draft-v1';
 const CLOUD_DATA_KEY_PREFIX = 'swd-cloud-data-v1:';
 const CLOUD_PENDING_KEY_PREFIX = 'swd-cloud-pending-v1:';
 const CLOUD_DRAFT_USERNAME_KEY = 'swd-cloud-conflict-user-v1';
 const CLOUD_OFFLINE_BLOCK_PREFIX = 'swd-cloud-offline-block-v1:';
+const CLOUD_NUMBER_RANGES_KEY = 'swd-cloud-number-ranges-v1:';
+const CLOUD_DEVICE_ID_KEY = 'swd-cloud-number-device-v1';
 const CLOUD_PASSWORD_HASH_ITERATIONS = 310000;
 let cloudSession = null;
 let cloudRevision = 0;
@@ -20,6 +23,10 @@ let cloudReconnectPassword = '';
 let cloudSyncInProgress = false;
 let cloudActiveController = null;
 let cloudRetryTimer = null;
+const cloudNumberReservationQueues = {
+  bill: Promise.resolve(),
+  receipt: Promise.resolve()
+};
 
 function cloudClone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -34,7 +41,7 @@ function cloudFromBase64(text) {
 }
 
 async function cloudPasswordHash(password, salt) {
-  if (!window.crypto || !window.crypto.subtle) throw new Error('Offline login requires a secure browser connection (HTTPS).');
+  if (!window.crypto || !window.crypto.subtle) throw new Error('Offline sign-in is unavailable in this browser. Connect to the internet and try again.');
   const key = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(password),
@@ -56,7 +63,7 @@ function cloudOfflineAccounts() {
     const accounts = JSON.parse(localStorage.getItem(CLOUD_OFFLINE_AUTH_KEY) || '{}');
     return accounts && typeof accounts === 'object' && !Array.isArray(accounts) ? accounts : {};
   } catch (e) {
-    throw new Error('Could not read the offline login cache on this device.');
+    throw new Error('Could not read the saved sign-in details on this device.');
   }
 }
 
@@ -68,7 +75,7 @@ function cloudReadPending(username) {
   try {
     return JSON.parse(localStorage.getItem(cloudPendingKey(username)) || 'null');
   } catch (e) {
-    throw new Error('Could not read unsynchronized changes on this device.');
+    throw new Error('Could not open changes waiting to be sent.');
   }
 }
 
@@ -89,6 +96,18 @@ function cloudClearPending(username) {
   localStorage.removeItem(cloudPendingKey(username));
 }
 
+function cloudClearResolvedDraft(username, payload) {
+  if (localStorage.getItem(CLOUD_DRAFT_USERNAME_KEY) !== username) return;
+  try {
+    if (JSON.stringify(JSON.parse(localStorage.getItem(CLOUD_DRAFT_KEY))) !== JSON.stringify(payload)) return;
+  } catch (error) {
+    return;
+  }
+  localStorage.removeItem(CLOUD_DRAFT_KEY);
+  localStorage.removeItem(CLOUD_DRAFT_USERNAME_KEY);
+  localStorage.removeItem(CLOUD_REVIEW_DRAFT_KEY);
+}
+
 function cloudBlockOffline(username) {
   if (username) localStorage.setItem(CLOUD_OFFLINE_BLOCK_PREFIX + username, '1');
 }
@@ -101,18 +120,36 @@ async function cloudRememberOfflineLogin(profile, password, payload, revision) {
     username: profile.username,
     fullName: profile.full_name,
     role: profile.role,
+    assignedZones: Array.isArray(profile.assigned_zones) ? profile.assigned_zones : [],
     salt: cloudBase64(salt),
     passwordHash: cloudBase64(hash),
     revision
   };
   localStorage.setItem(CLOUD_OFFLINE_AUTH_KEY, JSON.stringify(accounts));
-  localStorage.removeItem(CLOUD_OFFLINE_BLOCK_PREFIX + profile.username);
+  let draftMatchesCloud = false;
+  const savedDraftUsername = localStorage.getItem(CLOUD_DRAFT_USERNAME_KEY);
   if (localStorage.getItem(CLOUD_DRAFT_USERNAME_KEY) === profile.username) {
-    localStorage.removeItem(CLOUD_DRAFT_KEY);
-    localStorage.removeItem(CLOUD_DRAFT_USERNAME_KEY);
+    try {
+      draftMatchesCloud = JSON.stringify(JSON.parse(localStorage.getItem(CLOUD_DRAFT_KEY)))
+        === JSON.stringify(payload);
+    } catch (error) {
+      draftMatchesCloud = false;
+    }
+    if (draftMatchesCloud) {
+      localStorage.removeItem(CLOUD_DRAFT_KEY);
+      localStorage.removeItem(CLOUD_DRAFT_USERNAME_KEY);
+      localStorage.removeItem(CLOUD_REVIEW_DRAFT_KEY);
+    }
+  }
+  const unresolvedDraftForUser = !!localStorage.getItem(CLOUD_DRAFT_KEY)
+    && (!savedDraftUsername || savedDraftUsername === profile.username);
+  if (!unresolvedDraftForUser) {
+    localStorage.removeItem(CLOUD_OFFLINE_BLOCK_PREFIX + profile.username);
   }
   cloudStoreLocalData(profile.username, payload);
-  cloudClearPending(profile.username);
+  if (!unresolvedDraftForUser || draftMatchesCloud) {
+    cloudClearPending(profile.username);
+  }
 }
 
 function cloudUpdateOfflineRevision(username, payload, revision) {
@@ -125,22 +162,23 @@ function cloudUpdateOfflineRevision(username, payload, revision) {
 }
 
 async function cloudOfflineSignIn(username, password) {
-  if (localStorage.getItem(CLOUD_DRAFT_KEY)) {
-    throw new Error('A cloud conflict needs review. Download the saved draft and reconnect before using offline mode again.');
+  const draftUsername = localStorage.getItem(CLOUD_DRAFT_USERNAME_KEY);
+  if (localStorage.getItem(CLOUD_DRAFT_KEY) && (!draftUsername || draftUsername === username)) {
+    throw new Error('Saved changes are protected on this device. Connect to the internet and sign in as an administrator to open Settings > Backup.');
   }
   if (localStorage.getItem(CLOUD_OFFLINE_BLOCK_PREFIX + username)) {
-    throw new Error('This account needs an online login before offline access can be used again.');
+    throw new Error('Sign in while connected to the internet before using this account without internet again.');
   }
   const cached = cloudOfflineAccounts()[username];
   if (!cached) {
-    throw new Error('Offline login is not set up on this device. Connect to the internet and log in first.');
+    throw new Error('This device has no saved sign-in yet. Connect to the internet and sign in first.');
   }
   const salt = cloudFromBase64(cached.salt);
   const expected = cloudFromBase64(cached.passwordHash);
   const actual = await cloudPasswordHash(password, salt);
   let difference = actual.length ^ expected.length;
   for (let i = 0; i < Math.min(actual.length, expected.length); i++) difference |= actual[i] ^ expected[i];
-  if (difference !== 0) throw new Error('Wrong username or password for offline login.');
+  if (difference !== 0) throw new Error('Username or password is incorrect.');
 
   const pending = cloudReadPending(username);
   let payload;
@@ -150,14 +188,19 @@ async function cloudOfflineSignIn(username, password) {
     try {
       payload = JSON.parse(localStorage.getItem(CLOUD_DATA_KEY_PREFIX + username) || 'null');
     } catch (e) {
-      throw new Error('Could not read the saved billing data on this device.');
+      throw new Error('Could not open the saved billing records on this device.');
     }
   }
   if (!payload || !Array.isArray(payload.customers) || !payload.config) {
-    throw new Error('No saved cloud data is available offline on this device. Connect to the internet first.');
+    throw new Error('No billing records are saved on this device yet. Connect to the internet and sign in first.');
   }
   return {
-    profile: { username: cached.username, full_name: cached.fullName, role: cached.role },
+    profile: {
+      username: cached.username,
+      full_name: cached.fullName,
+      role: cached.role,
+      assigned_zones: Array.isArray(cached.assignedZones) ? cached.assignedZones : []
+    },
     payload,
     basePayload: pending && pending.basePayload ? pending.basePayload : payload,
     revision: pending ? Number(pending.baseRevision) : Number(cached.revision),
@@ -166,15 +209,16 @@ async function cloudOfflineSignIn(username, password) {
 }
 
 function cloudRestoreOfflineSession(username) {
-  if (localStorage.getItem(CLOUD_DRAFT_KEY)) {
-    throw new Error('A cloud conflict needs review. Download the saved draft and reconnect before using offline mode again.');
+  const draftUsername = localStorage.getItem(CLOUD_DRAFT_USERNAME_KEY);
+  if (localStorage.getItem(CLOUD_DRAFT_KEY) && (!draftUsername || draftUsername === username)) {
+    throw new Error('Saved changes are protected on this device. Connect to the internet and sign in as an administrator to open Settings > Backup.');
   }
   if (localStorage.getItem(CLOUD_OFFLINE_BLOCK_PREFIX + username)) {
-    throw new Error('This account needs an online login before offline access can be used again.');
+    throw new Error('Sign in while connected to the internet before using this account without internet again.');
   }
   const cached = cloudOfflineAccounts()[username];
   if (!cached) {
-    throw new Error('No saved offline session is available on this device. Connect to the internet and log in first.');
+    throw new Error('This device has no saved sign-in yet. Connect to the internet and sign in first.');
   }
   const pending = cloudReadPending(username);
   let payload;
@@ -184,14 +228,19 @@ function cloudRestoreOfflineSession(username) {
     try {
       payload = JSON.parse(localStorage.getItem(CLOUD_DATA_KEY_PREFIX + username) || 'null');
     } catch (e) {
-      throw new Error('Could not read the saved billing data on this device.');
+      throw new Error('Could not open the saved billing records on this device.');
     }
   }
   if (!payload || !Array.isArray(payload.customers) || !payload.config) {
-    throw new Error('No saved cloud data is available offline on this device. Connect to the internet first.');
+    throw new Error('No billing records are saved on this device yet. Connect to the internet and sign in first.');
   }
   return {
-    profile: { username: cached.username, full_name: cached.fullName, role: cached.role },
+    profile: {
+      username: cached.username,
+      full_name: cached.fullName,
+      role: cached.role,
+      assigned_zones: Array.isArray(cached.assignedZones) ? cached.assignedZones : []
+    },
     payload,
     basePayload: pending && pending.basePayload ? pending.basePayload : payload,
     revision: pending ? Number(pending.baseRevision) : Number(cached.revision),
@@ -206,7 +255,7 @@ async function cloudResolvePendingState(username, result) {
     localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
     localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
     cloudBlockOffline(username);
-    throw new Error('Cloud data is missing while this device has unsynchronized edits. Download the saved draft before continuing.');
+    throw new Error('Some billing records are not available online, and this device has changes waiting to be sent. The saved changes remain on this device. Sign in as an administrator to open Settings > Backup.');
   }
   const remoteRevision = Number(result.state.revision);
   const baseRevision = Number(pending.baseRevision);
@@ -215,6 +264,7 @@ async function cloudResolvePendingState(username, result) {
     cloudBasePayload = cloudClone(result.state.payload);
     cloudUpdateOfflineRevision(username, result.state.payload, remoteRevision);
     cloudClearPending(username);
+    cloudClearResolvedDraft(username, pending.payload);
     return result;
   }
   const basePayload = pending.basePayload
@@ -223,7 +273,7 @@ async function cloudResolvePendingState(username, result) {
     localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
     localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
     cloudBlockOffline(username);
-    throw new Error('This device has unsynchronized edits from an older app version. Download the draft to keep a copy, then log in again to load the cloud version.');
+    throw new Error('This device has saved changes from an older app version. They are kept on this device. Connect as an administrator to open Settings > Backup before clearing browser data.');
   }
   try {
     const saved = await cloudSaveState(pending.payload, baseRevision, basePayload);
@@ -236,7 +286,7 @@ async function cloudResolvePendingState(username, result) {
       localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
       localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
       cloudBlockOffline(username);
-      throw new Error(error.message || 'The same records were changed on another device. Download the local draft to review it, then log in again.');
+      throw new Error(error.message || 'Some of these records also changed on another device. Your saved changes are kept on this device. Sign in as an administrator to open Settings > Backup.');
     }
     throw error;
   }
@@ -244,25 +294,68 @@ async function cloudResolvePendingState(username, result) {
   cloudBasePayload = cloudClone(result.state.payload);
   cloudUpdateOfflineRevision(username, result.state.payload, cloudRevision);
   cloudClearPending(username);
+  cloudClearResolvedDraft(username, pending.payload);
   return result;
 }
 
 function cloudUpdateSavingState() {
   const app = document.getElementById('app');
-  if (app) app.classList.toggle('cloud-saving', cloudSyncInProgress || (cloudPendingWrites > 0 && !cloudOfflineMode));
+  if (app) app.classList.toggle('cloud-saving',
+    cloudPendingWrites > 0 || (cloudSyncInProgress && cloudDirty && !cloudOfflineMode));
   const status = document.getElementById('cloudStatus');
   if (!status) return;
   status.textContent = !navigator.onLine
-    ? (cloudDirty ? 'Offline — changes saved on this device' : 'Offline — viewing saved data')
+    ? (cloudDirty ? 'No internet — changes saved on this device' : 'No internet — viewing saved data')
     : cloudOfflineMode
-      ? 'Cloud unavailable — changes queued'
-      : cloudDirty ? 'Changes waiting to sync' : 'Cloud synced';
+      ? 'Changes saved on this device; waiting to be sent'
+      : cloudDirty ? 'Changes waiting to be sent' : 'All changes saved online';
+}
+
+async function cloudHandleChangedStaffAccount(profile, state, basePayload) {
+  const username = cloudCurrentUsername;
+  const pending = cloudDirty ? cloudClone(cloudLatestPendingPayload || DATA) : null;
+  if (pending && !state) {
+    cloudEndSessionWithDraft(
+      pending,
+      'Your staff account changed, and no billing records are available online to update. Your changes are saved on this device. Sign in as an administrator to open Settings > Backup.',
+      true
+    );
+    return;
+  }
+  if (pending) {
+    try {
+      const saved = await cloudSaveState(pending, cloudRevision, basePayload);
+      const revision = Number(saved.state.revision);
+      const payload = saved.state.payload;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      cloudUpdateOfflineRevision(username, payload, revision);
+      cloudClearPending(username);
+      cloudEndSessionWithDraft(
+        pending,
+        `Your staff account changed${profile && profile.role ? ` to ${profile.role}` : ''}. Changes allowed for your updated account were sent. The original copy remains on this device; an administrator can create an encrypted copy in Settings > Backup.`,
+        true
+      );
+    } catch (error) {
+      cloudEndSessionWithDraft(
+        pending,
+        `${error.message || 'Your staff account changed.'} Your changes are saved on this device; an administrator can create an encrypted copy in Settings > Backup.`,
+        true
+      );
+    }
+    return;
+  }
+  cloudBlockOffline(username);
+  cloudClearSession();
+  user = null;
+  saveSession();
+  loginError = 'Account updated. Please log in again.';
+  render();
 }
 
 function cloudConfig() {
   const config = window.SWD_CLOUD_CONFIG;
   if (!config || !config.supabaseUrl || !config.publishableKey) {
-    throw new Error('Cloud settings are missing. Check the Supabase project URL and publishable key.');
+    throw new Error('The app is not set up to connect. Please contact the administrator.');
   }
   return config;
 }
@@ -322,7 +415,7 @@ async function cloudAuthRequest(path, body) {
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(cloudMessage(result, 'Supabase authentication failed.'));
+    const error = new Error(cloudMessage(result, 'Unable to log in. Please check your details and try again.'));
     error.status = response.status;
     throw error;
   }
@@ -338,7 +431,7 @@ async function cloudSignIn(username, password) {
 
 async function cloudAccessToken() {
   let session = cloudReadSession();
-  if (!session) throw new Error('Your cloud session has expired. Please log in again.');
+  if (!session) throw new Error('Your sign-in has expired. Please sign in again.');
   if (session.expiresAt - Date.now() < 60000) {
     const refreshed = await cloudAuthRequest('token?grant_type=refresh_token', {
       refresh_token: session.refreshToken
@@ -368,7 +461,7 @@ async function cloudInvoke(body) {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const error = new Error(cloudMessage(result, 'Could not connect to cloud storage.'));
+      const error = new Error(cloudMessage(result, 'Could not load billing records. Check your internet connection and try again.'));
       error.status = response.status;
       error.latest = result.latest || null;
       throw error;
@@ -387,6 +480,27 @@ async function cloudLoadState() {
   return result;
 }
 
+async function cloudLoadAdminBackup() {
+  if (!user || user.role !== 'admin') {
+    throw new Error('Only an administrator can create a billing backup.');
+  }
+  if (!navigator.onLine || !cloudWritesEnabled) {
+    throw new Error('Connect to the internet and sign in as an administrator before creating a cloud backup.');
+  }
+  await cloudFlush();
+  if (cloudDirty || cloudPendingWrites) {
+    throw new Error('Wait until all changes are saved online before creating a backup.');
+  }
+  const result = await cloudInvoke({ action: 'load' });
+  if (!result.profile || result.profile.username !== user.username || result.profile.role !== 'admin') {
+    throw new Error('Administrator access could not be confirmed. Sign in again and try once more.');
+  }
+  if (!result.state || !result.state.payload) {
+    throw new Error('There are no online billing records to back up.');
+  }
+  return result.state.payload;
+}
+
 async function cloudGetRevision() {
   return cloudInvoke({ action: 'revision' });
 }
@@ -403,8 +517,138 @@ async function cloudListStaffAccounts() {
   return cloudInvoke({ action: 'list-staff' });
 }
 
-async function cloudUpdateStaffAccount(currentUsername, newUsername, fullName, role) {
-  return cloudInvoke({ action: 'update-staff', currentUsername, newUsername, fullName, role });
+async function cloudUpdateStaffAccount(currentUsername, newUsername, fullName, role, assignedZones) {
+  return cloudInvoke({ action: 'update-staff', currentUsername, newUsername, fullName, role, assignedZones });
+}
+
+function cloudNumberDeviceId() {
+  let deviceId;
+  try {
+    deviceId = localStorage.getItem(CLOUD_DEVICE_ID_KEY);
+    if (!deviceId || !/^[a-zA-Z0-9._-]{8,100}$/.test(deviceId)) {
+      deviceId = crypto.randomUUID
+        ? crypto.randomUUID()
+        : Array.from(crypto.getRandomValues(new Uint8Array(16)))
+          .map(value => value.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(CLOUD_DEVICE_ID_KEY, deviceId);
+    }
+  } catch (error) {
+    throw new Error('Could not save this device identity. Allow site storage before preparing offline numbers.');
+  }
+  return deviceId;
+}
+
+function cloudReadNumberRanges(deviceId = cloudNumberDeviceId()) {
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(CLOUD_NUMBER_RANGES_KEY + deviceId) || '{"bill":[],"receipt":[]}');
+  } catch (error) {
+    throw new Error('Could not read the reserved number range saved on this device.');
+  }
+  if (!saved || !Array.isArray(saved.bill) || !Array.isArray(saved.receipt)) {
+    throw new Error('The saved number range on this device is incomplete. Connect to Wi-Fi and sign in again.');
+  }
+  for (const kind of ['bill', 'receipt']) {
+    for (const range of saved[kind]) {
+      if (!range || !Number.isSafeInteger(range.next) || !Number.isSafeInteger(range.end)
+        || range.next < 1 || range.end < range.next) {
+        throw new Error('The saved number range on this device is invalid. Contact the administrator.');
+      }
+    }
+  }
+  return saved;
+}
+
+function cloudWriteNumberRanges(deviceId, ranges) {
+  try {
+    localStorage.setItem(CLOUD_NUMBER_RANGES_KEY + deviceId, JSON.stringify(ranges));
+  } catch (error) {
+    throw new Error('Could not save reserved numbers on this device. Free up some space before creating bills or receipts.');
+  }
+}
+
+function cloudAvailableNumberCount(ranges) {
+  return ranges.reduce((total, range) => total + range.end - range.next + 1, 0);
+}
+
+function cloudWithNumberLock(kind, deviceId, operation) {
+  if (!navigator.locks || typeof navigator.locks.request !== 'function') {
+    throw new Error('This browser cannot safely share reserved numbers between open tabs. Use an up-to-date Chrome or Edge browser.');
+  }
+  return navigator.locks.request(`${CLOUD_NUMBER_RANGES_KEY}${deviceId}:${kind}`, { mode: 'exclusive' }, operation);
+}
+
+async function cloudEnsureNumberRange(kind, required = 1) {
+  if (!cloudWritesEnabled || !required) return;
+  if (!['bill', 'receipt'].includes(kind) || !Number.isSafeInteger(required) || required < 1) {
+    throw new Error('Could not prepare the required numbers.');
+  }
+  const deviceId = cloudNumberDeviceId();
+  const run = async () => {
+    const ranges = cloudReadNumberRanges(deviceId);
+    while (cloudAvailableNumberCount(ranges[kind]) < required) {
+      if (!navigator.onLine) {
+        throw new Error(`No prepared ${kind === 'bill' ? 'bill' : 'receipt'} numbers remain on this device. Connect to Wi-Fi while signed in to prepare more.`);
+      }
+      if (cloudDirty || cloudPendingWrites) {
+        await cloudFlush();
+        if (cloudDirty || cloudPendingWrites) {
+          throw new Error('Your earlier changes are still being saved. Wait for them to finish, then try again to prepare more numbers.');
+        }
+      }
+      const result = await cloudInvoke({ action: 'reserve-number-range', kind, deviceId });
+      if (result.kind !== kind || !Number.isSafeInteger(result.start) || !Number.isSafeInteger(result.end)
+        || result.start < 1 || result.end - result.start !== 999) {
+        throw new Error('The online service did not confirm a valid number range. Try again.');
+      }
+      ranges[kind].push({ next: result.start, end: result.end });
+      cloudWriteNumberRanges(deviceId, ranges);
+    }
+  };
+  const previous = cloudNumberReservationQueues[kind];
+  const current = previous.then(
+    () => cloudWithNumberLock(kind, deviceId, run),
+    () => cloudWithNumberLock(kind, deviceId, run)
+  );
+  cloudNumberReservationQueues[kind] = current.catch(() => {});
+  return current;
+}
+
+async function cloudWarmNumberRanges() {
+  if (!cloudWritesEnabled || !user || !navigator.onLine) return;
+  const kinds = user.role === 'admin'
+    ? ['bill', 'receipt']
+    : user.role === 'reader'
+      ? ['bill']
+      : user.role === 'teller'
+        ? ['receipt']
+        : [];
+  await Promise.all(kinds.map(kind => cloudEnsureNumberRange(kind, 100)));
+}
+
+function cloudWarmNumberRangesWithNotice() {
+  cloudWarmNumberRanges().catch(error => {
+    if (user && cloudWritesEnabled) {
+      appAlert(error.message || 'Could not prepare numbers for offline use.', 'Number preparation');
+    }
+  });
+}
+
+async function cloudTakeReservedNumber(kind) {
+  if (!cloudWritesEnabled) return null;
+  const deviceId = cloudNumberDeviceId();
+  return cloudWithNumberLock(kind, deviceId, () => {
+    const ranges = cloudReadNumberRanges(deviceId);
+    while (ranges[kind].length && ranges[kind][0].next > ranges[kind][0].end) ranges[kind].shift();
+    if (!ranges[kind].length) {
+      throw new Error(`No prepared ${kind === 'bill' ? 'bill' : 'receipt'} numbers remain on this device. Connect to Wi-Fi while signed in to prepare more.`);
+    }
+    const number = ranges[kind][0].next;
+    ranges[kind][0].next += 1;
+    if (ranges[kind][0].next > ranges[kind][0].end) ranges[kind].shift();
+    cloudWriteNumberRanges(deviceId, ranges);
+    return number;
+  });
 }
 
 async function cloudSetStaffActive(username, active) {
@@ -420,10 +664,13 @@ async function cloudMarkOwnPasswordChanged() {
 }
 
 async function cloudChangePassword(currentPassword, newPassword) {
+  if (newPassword.length < 8 || newPassword.length > 64) {
+    throw new Error('Password must be 8–64 characters.');
+  }
   const session = cloudReadSession();
-  if (!session) throw new Error('Your cloud session has expired. Please log in again.');
+  if (!session) throw new Error('Your sign-in has expired. Please sign in again.');
   const username = user && user.username;
-  if (!username) throw new Error('Your cloud account could not be identified.');
+  if (!username) throw new Error('Could not find your account. Please sign in again.');
   const verifiedSession = await cloudAuthRequest('token?grant_type=password', {
     email: username + '@swd-billing.invalid',
     password: currentPassword
@@ -441,7 +688,7 @@ async function cloudChangePassword(currentPassword, newPassword) {
     body: JSON.stringify({ password: newPassword })
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(cloudMessage(result, 'Could not change the cloud password.'));
+  if (!response.ok) throw new Error(cloudMessage(result, 'Could not change your password. Please try again.'));
 }
 
 function cloudEnableWrites(payload, revision, username, offline = false, dirty = false, password = '', basePayload = payload) {
@@ -456,30 +703,52 @@ function cloudEnableWrites(payload, revision, username, offline = false, dirty =
   cloudUpdateSavingState();
 }
 
-function cloudDownloadPendingDraft() {
+async function cloudDownloadPendingDraft() {
   const draft = localStorage.getItem(CLOUD_DRAFT_KEY);
   if (!draft) return;
+  try {
+    await cloudLoadAdminBackup();
+  } catch (error) {
+    if (typeof appAlert === 'function') appAlert(error.message || 'Could not open the saved changes.');
+    return;
+  }
+  const password = window.prompt('Create a backup password (at least 12 characters). Keep it somewhere safe; it cannot be recovered.');
+  if (password === null) return;
+  if (password.length < 12) {
+    appAlert('Use a backup password with at least 12 characters.');
+    return;
+  }
+  const confirmation = window.prompt('Enter the backup password again to confirm.');
+  if (confirmation === null) return;
+  if (password !== confirmation) {
+    appAlert('The backup passwords do not match.');
+    return;
+  }
+  let encrypted;
+  try {
+    encrypted = await encryptBillingBackup(JSON.parse(draft), password);
+  } catch (error) {
+    appAlert(error.message || 'Could not encrypt the saved changes.');
+    return;
+  }
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob([draft], { type: 'application/json' }));
-  link.download = 'swd-cloud-conflict-draft-' + new Date().toISOString().slice(0, 10) + '.json';
+  link.href = URL.createObjectURL(new Blob([encrypted], { type: 'application/json' }));
+  link.download = 'swd-saved-changes-' + new Date().toISOString().slice(0, 10) + '.swdbackup';
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  const username = localStorage.getItem(CLOUD_DRAFT_USERNAME_KEY);
-  if (username) cloudClearPending(username);
-  localStorage.removeItem(CLOUD_DRAFT_KEY);
-  localStorage.removeItem(CLOUD_DRAFT_USERNAME_KEY);
-  render();
+  audit('SAVED CHANGES BACKED UP', localStorage.getItem(CLOUD_DRAFT_USERNAME_KEY) || 'unknown');
 }
 
 function cloudFlush() {
   return cloudSaveQueue;
 }
 
-function cloudEndSessionWithDraft(payload, message) {
+function cloudEndSessionWithDraft(payload, message, keepDraftForReview = false) {
   let draftSaved = false;
   try {
     localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(payload));
     localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, cloudCurrentUsername);
+    if (keepDraftForReview) localStorage.setItem(CLOUD_REVIEW_DRAFT_KEY, '1');
     cloudBlockOffline(cloudCurrentUsername);
     draftSaved = true;
   } catch (e) {
@@ -492,7 +761,7 @@ function cloudEndSessionWithDraft(payload, message) {
   }
   loginError = draftSaved
     ? message
-    : message + ' The local draft could not be saved; do not close this page until you have copied or backed up the unsaved work.';
+    : message + ' The app could not keep a copy of your changes. Do not close this page until you save them somewhere safe.';
   if (typeof render === 'function') render();
 }
 
@@ -512,7 +781,7 @@ function cloudScheduleSave(payload) {
     cloudStorePending(cloudCurrentUsername, snapshot, cloudRevision, cloudBasePayload || snapshot);
   } catch (error) {
     cloudOfflineMode = true;
-    appAlert('The offline changes could not be cached for later sync. Free device storage before continuing.', 'Unable to cache changes');
+    appAlert('Could not save your changes on this device for later. Free up some space before continuing.', 'Unable to save changes');
     cloudUpdateSavingState();
     return;
   }
@@ -542,12 +811,12 @@ function cloudScheduleSave(payload) {
       if (error.status === 409) {
         cloudEndSessionWithDraft(
           cloudLatestPendingPayload || snapshot,
-          error.message || 'The same record was changed on another device. Your local draft is preserved for review.'
+          error.message || 'This record was also changed on another device. Your changes are saved on this device; sign in as an administrator to open Settings > Backup.'
         );
       } else if (error.status === 401 || error.status === 403) {
         cloudEndSessionWithDraft(
           cloudLatestPendingPayload || snapshot,
-          'The cloud account is no longer authorized to sync. Your local draft is preserved; contact the administrator.'
+          'This account can no longer send changes. Your saved copy is kept; contact the administrator.'
         );
       } else {
         cloudOfflineMode = true;
@@ -569,6 +838,11 @@ function cloudScheduleRetry() {
   }, 15000);
 }
 
+function cloudProfileChanged(profile) {
+  return !profile || profile.username !== user.username || profile.role !== user.role
+    || JSON.stringify(profile.assigned_zones || []) !== JSON.stringify(user.assignedZones || []);
+}
+
 async function cloudPollForChanges() {
   if (!user || !cloudWritesEnabled || !navigator.onLine || cloudOfflineMode
     || cloudDirty || cloudPendingWrites || cloudSyncInProgress) return;
@@ -580,22 +854,25 @@ async function cloudPollForChanges() {
   try {
     const knownRevision = cloudRevision;
     const check = await cloudGetRevision();
-    if (!check.profile || check.profile.username !== user.username || check.profile.role !== user.role) {
-      cloudEndSessionWithDraft(DATA, 'Your cloud staff profile changed. Log in again to continue with the updated role.');
+    if (cloudProfileChanged(check.profile)) {
+      const basePayload = cloudBasePayload && cloudClone(cloudBasePayload);
+      const latest = await cloudLoadState();
+      await cloudHandleChangedStaffAccount(latest.profile, latest.state, basePayload);
       return;
     }
     if (Number(check.revision) <= knownRevision) return;
+    const basePayload = cloudBasePayload && cloudClone(cloudBasePayload);
     const result = await cloudLoadState();
-    if (!result.state) throw new Error('The cloud database has no billing state.');
+    if (!result.state) throw new Error('No billing records are available online yet.');
     if (cloudDirty) {
       cloudEndSessionWithDraft(
         cloudLatestPendingPayload || DATA,
-        'Another device updated the cloud while you were editing. Your local draft is preserved for review.'
+        'Some records changed on another device while you were working. Your changes are saved on this device; sign in as an administrator to open Settings > Backup.'
       );
       return;
     }
-    if (result.profile.username !== user.username || result.profile.role !== user.role) {
-      cloudEndSessionWithDraft(DATA, 'Your cloud staff profile changed. Log in again to continue with the updated role.');
+    if (cloudProfileChanged(result.profile)) {
+      await cloudHandleChangedStaffAccount(result.profile, result.state, basePayload);
       return;
     }
     DATA = fixOldData(result.state.payload);
@@ -608,7 +885,7 @@ async function cloudPollForChanges() {
     if (error.status === 401 || error.status === 403) {
       cloudEndSessionWithDraft(
         cloudLatestPendingPayload || DATA,
-        'The cloud account is no longer authorized. Any local draft is preserved; contact the administrator.'
+        'This account can no longer access the online records. Your saved copy is kept; contact the administrator.'
       );
     } else {
       cloudOfflineMode = true;
@@ -630,11 +907,12 @@ async function cloudReconnect() {
   try {
     await cloudSaveQueue;
     if (!cloudReadSession()) {
-      if (!cloudReconnectPassword) throw new Error('Log in again online to reconnect this device.');
+      if (!cloudReconnectPassword) throw new Error('Sign in again while connected to the internet to continue.');
       await cloudSignIn(cloudCurrentUsername, cloudReconnectPassword);
       authenticatedWithPassword = true;
     }
     const expectedRevision = cloudRevision;
+    const basePayload = cloudBasePayload && cloudClone(cloudBasePayload);
     let result;
     try {
       result = await cloudLoadState();
@@ -649,17 +927,14 @@ async function cloudReconnect() {
         throw error;
       }
     }
-    if (!result.state) throw new Error('The cloud database has no billing state.');
-    if (!user || result.profile.username !== user.username || result.profile.role !== user.role) {
-      cloudEndSessionWithDraft(
-        cloudLatestPendingPayload || DATA,
-        'Your cloud staff profile changed. Your local draft is preserved; log in again to continue with the updated role.'
-      );
+    if (!result.state) throw new Error('No billing records are available online yet.');
+    if (!user || cloudProfileChanged(result.profile)) {
+      await cloudHandleChangedStaffAccount(result.profile, result.state, basePayload);
       return;
     }
     const latest = cloudLatestPendingPayload || DATA;
     if (cloudDirty) {
-      const saved = await cloudSaveState(latest, expectedRevision, cloudBasePayload);
+      const saved = await cloudSaveState(latest, expectedRevision, basePayload);
       cloudRevision = Number(saved.state.revision);
       DATA = fixOldData(saved.state.payload || latest);
       cloudBasePayload = cloudClone(DATA);
@@ -690,21 +965,21 @@ async function cloudReconnect() {
     if (error.status === 409) {
       cloudEndSessionWithDraft(
         cloudLatestPendingPayload || DATA,
-        error.message || 'The same record was changed on another device. Your local draft is preserved for review.'
+        error.message || 'This record was also changed on another device. Your changes are saved on this device; sign in as an administrator to open Settings > Backup.'
       );
     } else if (error.status === 403 || (error.status === 401 && cloudReconnectPassword)
       || (error.status === 400 && cloudReconnectPassword)) {
       cloudEndSessionWithDraft(
         cloudLatestPendingPayload || DATA,
-        'The cloud account is no longer authorized to sync. Your local draft is preserved; contact the administrator.'
+        'This account can no longer send changes. Your saved copy is kept; contact the administrator.'
       );
-    } else if ((error.status === 400 || error.status === 401 || error.message === 'Log in again online to reconnect this device.') && !cloudReconnectPassword) {
+    } else if ((error.status === 400 || error.status === 401 || error.message === 'Sign in again while connected to the internet to continue.') && !cloudReconnectPassword) {
       cloudSession = null;
       sessionStorage.removeItem(CLOUD_SESSION_KEY);
       cloudWritesEnabled = false;
       user = null;
       saveSession();
-      loginError = 'Your online session expired. Connect to the internet and log in again.';
+      loginError = 'Your sign-in has expired. Connect to the internet and sign in again.';
       render();
     } else {
       cloudOfflineMode = true;
@@ -732,9 +1007,9 @@ async function cloudSignOut() {
         Authorization: 'Bearer ' + session.accessToken
       }
     });
-    if (!response.ok) throw new Error('Remote sign-out could not be confirmed.');
+    if (!response.ok) throw new Error('Could not confirm that you were signed out.');
   } catch (error) {
-    loginError = 'Signed out on this device, but remote sign-out could not be confirmed. The cloud session will expire automatically.';
+    loginError = 'You are signed out on this device, but we could not confirm that your online sign-in has ended. Please contact the administrator if you need help.';
   } finally {
     cloudClearSession();
     if (!user && loginError && typeof render === 'function') render();
@@ -743,6 +1018,9 @@ async function cloudSignOut() {
 
 window.addEventListener('offline', cloudHandleOffline);
 window.addEventListener('online', () => {
-  if (cloudWritesEnabled) cloudReconnect();
+  if (cloudWritesEnabled) {
+    cloudReconnect();
+    cloudWarmNumberRangesWithNotice();
+  }
 });
 window.setInterval(cloudPollForChanges, 20000);

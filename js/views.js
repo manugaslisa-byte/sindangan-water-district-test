@@ -41,7 +41,8 @@ const miniButton = (label, onclick) =>
 let usageMonth = today().slice(0, 7);
 
 /* ---------------------------------------------------------------- Dashboard */
-const roleName = role => role === 'reader' ? 'Meter Reader' : role[0].toUpperCase() + role.slice(1);
+const roleName = role => role === 'admin' ? 'Administrator'
+  : role === 'reader' ? 'Meter Reader' : role[0].toUpperCase() + role.slice(1);
 const dashboardLink = (tab, label) => MENU[user.role].includes(tab)
   ? `<button type="button" class="s" onclick="go('${tab}')">${label}</button>` : '';
 
@@ -354,12 +355,14 @@ function viewConsumerRecords(account) {
   if (!customerOf(account)) return appAlert('Consumer not found.');
   if (consumerRecordAccount !== account) editingConsumerAccount = null;
   consumerRecordAccount = account;
+  saveSession();
   render();
 }
 
 function closeConsumerRecords() {
   consumerRecordAccount = null;
   editingConsumerAccount = null;
+  saveSession();
   render();
 }
 
@@ -368,6 +371,7 @@ function payConsumerBill(account, billNo) {
   if (!bill) return appAlert('That monthly bill is no longer unpaid.');
   if (!MENU[user.role].includes('pay')) return appAlert('You do not have permission to record payments.');
   const c = customerOf(account);
+  if (!saveZonePreference('payZone', zoneOf(c))) return;
   rememberCurrentPage();
   selected = account;
   selectedBillNo = billNo;
@@ -376,9 +380,7 @@ function payConsumerBill(account, billNo) {
   consumerRecordAccount = null;
   lastBill = lastReceipt = null;
   reprintText = '';
-  DATA.config.payZone = zoneOf(c);
   tab = 'pay';
-  saveData();
   saveSession();
   render();
 }
@@ -388,6 +390,7 @@ function payConsumerAll(account) {
   if (!c) return appAlert('Consumer not found.');
   if (!MENU[user.role].includes('pay')) return appAlert('You do not have permission to record payments.');
   if (!openBillsOf(account).length) return appAlert('This consumer has no unpaid monthly bills.');
+  if (!saveZonePreference('payZone', zoneOf(c))) return;
   rememberCurrentPage();
   selected = account;
   selectedBillNo = null;
@@ -395,9 +398,7 @@ function payConsumerAll(account) {
   lastReceipt = null;
   lastBulkReceipts = [];
   reprintText = '';
-  DATA.config.payZone = zoneOf(c);
   tab = 'pay';
-  saveData();
   saveSession();
   render();
 }
@@ -521,30 +522,145 @@ function clearConsumerValidation() {
 }
 
 /* ------------------------------------------------------------ Meter reading */
+let readingDraftStorageWarningShown = false;
+const readingDraftKey = account => `swd-reading-draft-v1:${user.username}:${account}`;
+
+function getMeterReadingDraft(account) {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(readingDraftKey(account)) || 'null');
+    return draft && draft.account === account ? draft : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function newMeterReadingEntryId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)))
+      .map(value => value.toString(16).padStart(2, '0')).join('');
+  }
+  return Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+function meterReadingValidation(customer, reading, readingDate) {
+  let issue = '';
+  const present = reading === '' ? NaN : Number(reading);
+  if (!/^\d+$/.test(reading) || !Number.isSafeInteger(present)) {
+    issue = 'Reading must be a whole number.';
+  } else if (present < Number(customer.lastReading)) {
+    issue = `Reading is below the previous value (${customer.lastReading}).`;
+  } else {
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(readingDate)
+      && toIso(new Date(`${readingDate}T00:00:00`)) === readingDate;
+    if (!validDate) {
+      issue = 'Reading date is missing or invalid.';
+    } else if (DATA.bills.some(bill =>
+      bill.account === customer.account && bill.readingDate.slice(0, 7) === readingDate.slice(0, 7))) {
+      issue = 'A bill already exists for this month.';
+    }
+  }
+  return { status: issue ? 'invalid' : 'ready', issue };
+}
+
+function saveMeterReadingDraft() {
+  if (!user || tab !== 'read' || !selected) return;
+  const reading = $('#pr');
+  const readingDate = $('#rd');
+  const remarks = $('#rm');
+  if (!reading || !readingDate || !remarks) return;
+  try {
+    const customer = customerOf(selected);
+    if (!customer) return;
+    const draft = getMeterReadingDraft(selected) || { account: selected };
+    const existing = DATA.readingEntries.find(entry => entry.id === draft.entryId);
+    if (!draft.entryId || (existing && existing.status === 'billed')) {
+      draft.entryId = newMeterReadingEntryId();
+    }
+    const validation = meterReadingValidation(customer, reading.value.trim(), readingDate.value);
+    const entry = {
+      id: draft.entryId,
+      account: selected,
+      zone: zoneOf(customer) === NO_ZONE ? '' : zoneOf(customer),
+      previous: customer.lastReading,
+      reading: reading.value.trim(),
+      readingDate: readingDate.value,
+      remarks: remarks.value.trim(),
+      submittedBy: user.username,
+      readBy: user.name,
+      updatedAt: new Date().toISOString(),
+      status: validation.status,
+      issue: validation.issue,
+      billNo: null
+    };
+    const index = DATA.readingEntries.findIndex(item => item.id === entry.id);
+    if (index >= 0) DATA.readingEntries[index] = entry;
+    else DATA.readingEntries.push(entry);
+    Object.assign(draft, {
+      account: selected,
+      reading: reading.value,
+      readingDate: readingDate.value,
+      remarks: remarks.value,
+      entryId: entry.id
+    });
+    saveData();
+    sessionStorage.setItem(readingDraftKey(selected), JSON.stringify(draft));
+  } catch (error) {
+    if (!readingDraftStorageWarningShown) {
+      readingDraftStorageWarningShown = true;
+      appAlert(error.message || 'Could not save this reading input.', 'Unable to save reading');
+    }
+  }
+}
+
+function markMeterReadingEntryBilled(account, bill) {
+  const draft = getMeterReadingDraft(account);
+  const entry = draft && DATA.readingEntries.find(item => item.id === draft.entryId);
+  if (!entry) return;
+  entry.status = 'billed';
+  entry.issue = '';
+  entry.billNo = bill.no;
+  entry.updatedAt = new Date().toISOString();
+  saveData();
+}
+
+function clearMeterReadingDraft(account) {
+  try {
+    sessionStorage.removeItem(readingDraftKey(account));
+  } catch (error) {
+    if (!readingDraftStorageWarningShown) {
+      readingDraftStorageWarningShown = true;
+      appAlert('Could not clear the saved reading draft on this device.', 'Unable to clear reading draft');
+    }
+  }
+}
+
 VIEWS.read = () => {
   const c = selected && customerOf(selected);
   const hasExistingBill = c && DATA.bills.some(b => b.account === c.account);
+  const draft = c ? getMeterReadingDraft(c.account) : null;
   const form = c ? `
       <p><b>${esc(c.name)}</b> <span class="tag">${esc(c.classification)}</span><br>${esc(displayAddress(c.address))}<br>
       Meter ${esc(c.meter)} | ${hasExistingBill ? 'Previous reading' : 'Starting reading'}: <b>${hasPreviousReading(c) ? formatNumber(c.lastReading) : 'Not set'}</b></p>
       ${!hasExistingBill ? '<p class="mut">This is the first bill for this consumer; a previous bill is not required. The saved starting meter reading is used to calculate usage.</p>' : ''}
       ${hasPreviousReading(c) ? `
-        <label>Current reading<input id="pr" type="number" min="0" inputmode="numeric" oninput="previewAmount()"><span id="prHint" class="field-hint" aria-live="polite"></span></label>
-        <label>Reading date${datePicker('rd', today(), 'validateReadingDate()')}<span id="rdHint" class="field-hint" aria-live="polite"></span></label>
-        <label>Remarks (optional)<input id="rm"></label>
+        <label>Current reading<input id="pr" type="number" min="0" inputmode="numeric" value="${esc(draft ? draft.reading : '')}" oninput="saveMeterReadingDraft();previewAmount()"><span id="prHint" class="field-hint" aria-live="polite"></span></label>
+        <label>Reading date${datePicker('rd', draft ? draft.readingDate : today(), 'validateReadingDate();saveMeterReadingDraft()')}<span id="rdHint" class="field-hint" aria-live="polite"></span></label>
+        <label>Remarks (optional)<input id="rm" value="${esc(draft ? draft.remarks : '')}" oninput="saveMeterReadingDraft()"></label>
         <p id="pv" class="mut"></p>
         <button class="p" onclick="submitReading()">Generate bill</button>` :
         '<p class="form-error" role="alert">Cannot generate a bill until a valid starting meter reading is entered for this consumer.</p>'}` : '';
   const zone = currentZone();
+  const readerNeedsZones = user.role === 'reader' && Array.isArray(user.assignedZones) && !user.assignedZones.length;
   return `<div class="card"><h3>Meter reading</h3>
       ${c ? '<button type="button" class="s" onclick="backToReadingConsumers()">Back</button>' : ''}
-      <label>Zone being read
+      ${readerNeedsZones ? '<p class="mut">No reading zones are assigned to your account yet. Ask the administrator to assign your zones in Staff Accounts.</p>' : `<label>Zone being read
         <select onchange="chooseZone(this.value)">
           <option value="" ${zone ? '' : 'selected'}>Select zone</option>
           ${zoneChoices().map(z => `<option value="${z}" ${z === zone ? 'selected' : ''}>${zoneLabel(z)} (${customersInZone(z).length})</option>`).join('')}
         </select></label>
       ${zone ? `<input list="cl" placeholder="Account no. or consumer name in ${zoneLabel(zone)}" onchange="selectCustomer(this.value)" value="${c ? esc(c.account) : ''}">
-      ${customerDatalist(customersInZone(zone))}` : '<p class="mut">Choose the zone first. Only the consumers of that zone will be listed.</p>'}${form}</div>
+      ${customerDatalist(customersInZone(zone))}` : '<p class="mut">Choose one of your assigned zones to see its consumers.</p>'}`}${form}</div>
       ${zone && !c ? zoneListCard(zone) : ''}
       ${lastBill ? printCard(billText(lastBill)) : ''}
       ${c ? readingCard(c) : ''}`;
@@ -592,6 +708,7 @@ function reprintBill(account, billNo) {
   if (!bill) return appAlert('Bill not found.');
   lastBill = bill;
   audit('BILL REPRINT PREPARED', bill.no, `acct ${account}`);
+  saveSession();
   render();
   window.scrollTo(0, 0);
 }
@@ -634,26 +751,51 @@ function saveBillReading(account, billNo) {
   bill.correctedAt = new Date().toISOString();
   lastBill = bill;
   audit('BILL READING CORRECTED', bill.no, `acct ${account}, ${consumption} cu.m, PHP ${money(amount)}`);
+  saveSession();
   render();
   appAlert('Corrected bill regenerated and ready to print.');
 }
 
-/* The meter reader picks the zone he is reading from the list of 9 zones.
-   It is kept on this device and stamped on every bill generated after that. */
+/* Readers pick from their admin-assigned zones. The selection stays local to
+   this device and each new bill records the consumer's zone. */
 // Meter Reading and Payments each remember their own zone on this device
 const zoneKey = () => tab === 'pay' ? 'payZone' : 'zone';
-const currentZone = () => zoneChoices().includes(DATA.config[zoneKey()]) ? DATA.config[zoneKey()] : '';
+const zonePreferenceKey = key => `swd-billing-zone-v1:${user.username}:${key}`;
+function saveZonePreference(key, value) {
+  try {
+    localStorage.setItem(zonePreferenceKey(key), value);
+    return true;
+  } catch (error) {
+    appAlert('Could not save your selected zone on this device.', 'Unable to save zone');
+    return false;
+  }
+}
+const currentZone = () => {
+  let value = '';
+  try {
+    value = localStorage.getItem(zonePreferenceKey(zoneKey())) || '';
+  } catch (error) {
+    value = '';
+  }
+  if (!value) value = DATA.config[zoneKey()] || '';
+  return zoneChoices().includes(value) ? value : '';
+};
 
 function chooseZone(value) {
-  DATA.config[zoneKey()] = value;
+  if (!zoneChoices().includes(value) || !saveZonePreference(zoneKey(), value)) return;
   selected = lastBill = selectedBillNo = null;
-  saveData();
+  saveSession();
   render();
 }
 
 const customersInZone = z => sortedCustomers(DATA.customers.filter(c => zoneOf(c) === z));
 // zones 1-9, plus "No zone" only when some customers have none yet
-const zoneChoices = () => customersInZone(NO_ZONE).length ? [...ZONES, NO_ZONE] : ZONES;
+const zoneChoices = () => {
+  const choices = customersInZone(NO_ZONE).length ? [...ZONES, NO_ZONE] : ZONES;
+  return user && user.role === 'reader' && Array.isArray(user.assignedZones)
+    ? choices.filter(zone => user.assignedZones.includes(zone))
+    : choices;
+};
 
 /* The consumers inside the chosen zone, each with a Read button */
 function zoneListCard(z) {
@@ -684,6 +826,7 @@ function selectCustomer(text) {
   selectedBillNo = null;
   lastBill = null;
   lastReceipt = null;
+  saveSession();
   render();
 }
 
@@ -691,6 +834,7 @@ function backToReadingConsumers() {
   selected = null;
   selectedBillNo = null;
   lastBill = null;
+  saveSession();
   render();
 }
 
@@ -765,7 +909,7 @@ function validateReadingDate() {
   return !invalid;
 }
 
-function submitReading() {
+async function submitReading() {
   const c = customerOf(selected);
   if (!hasPreviousReading(c)) {
     appAlert('Cannot generate a bill: enter a valid starting meter reading first.');
@@ -785,7 +929,11 @@ function submitReading() {
     return;
   }
   try {
-    lastBill = generateBill({ account: selected, present, readingDate: $('#rd').value, readBy: user.name, remarks: $('#rm').value.trim() });
+    await cloudEnsureNumberRange('bill');
+    lastBill = await generateBill({ account: selected, present, readingDate: $('#rd').value, readBy: user.name, remarks: $('#rm').value.trim() });
+    markMeterReadingEntryBilled(selected, lastBill);
+    clearMeterReadingDraft(selected);
+    saveSession();
     render();
   } catch (e) {
     if (/already exists for that month/i.test(e.message)) {
@@ -900,9 +1048,10 @@ function updatePaymentChange(input, due) {
       : 'Change: PHP 0.00';
 }
 
-function submitPayment() {
+async function submitPayment() {
   try {
-    lastReceipt = recordPayment({ account: selected, billNo: selectedBillNo, tendered: Number($('#tn').value), teller: user.name });
+    await cloudEnsureNumberRange('receipt');
+    lastReceipt = await recordPayment({ account: selected, billNo: selectedBillNo, tendered: Number($('#tn').value), teller: user.name });
     lastBulkReceipts = [];
     render();
     const receipt = document.getElementById('paymentReceipt');
@@ -910,11 +1059,13 @@ function submitPayment() {
   } catch (e) { appAlert(e.message, 'Unable to record payment'); }
 }
 
-function submitAllPayments() {
+async function submitAllPayments() {
   try {
-    lastBulkReceipts = recordPayments({
+    const billNos = openBillsOf(selected).map(bill => bill.no);
+    await cloudEnsureNumberRange('receipt', billNos.length);
+    lastBulkReceipts = await recordPayments({
       account: selected,
-      billNos: openBillsOf(selected).map(bill => bill.no),
+      billNos,
       tendered: Number($('#tn').value),
       teller: user.name
     });
@@ -1143,10 +1294,15 @@ function settingsCards() {
         <label>Due after (days)<input id="s4" type="number" value="${k.dueDays}"></label>
         <label>Disconnection after (days)<input id="s5" type="number" value="${k.disconnectionDays}"></label>
       </div><button class="p" onclick="saveSettings()">Save rates</button></div>`;
-  const backupHtml = `<div class="card"><h3>Backup (this device)</h3>
-      <p class="mut">Records are stored on this device. Download a backup regularly, because clearing the browser data erases them.</p>
-      <button class="s" onclick="downloadBackup()">Download backup</button>
-      <label>Restore from backup file<input type="file" accept=".json" onchange="restoreBackup(this.files[0])"></label></div>`;
+  const pendingDraftHtml = localStorage.getItem(CLOUD_DRAFT_KEY)
+    ? `<div class="card"><h4>Saved changes on this device</h4>
+        <p class="mut">These changes have not been confirmed in the cloud. This creates an encrypted copy only; it does not upload or clear the saved changes. Keep the backup password private.</p>
+        <button class="s" onclick="cloudDownloadPendingDraft()">Create encrypted copy</button></div>`
+    : '';
+  const backupHtml = `<div class="card"><h3>Secure cloud backup</h3>
+      <p class="mut">Available only to an online administrator. The backup contains the latest cloud-saved billing records and is encrypted with a password you create. It does not include unsent changes on this device.</p>
+      <button class="s" onclick="downloadBackup()">Download encrypted cloud backup</button>
+      <label>Restore a backup<input type="file" accept=".swdbackup,.json" onchange="restoreBackup(this.files[0])"></label></div>${pendingDraftHtml}`;
   return { ratesHtml, backupHtml };
 }
 
@@ -1164,10 +1320,10 @@ function addStaffAccount() {
   const password = $('#newStaffPassword').value;
   if (!name) return staffAccountError('Enter the staff member name.', 'newStaffName');
   if (!ROLE_DEFINITIONS.some(r => r.key === role)) return staffAccountError('Select a valid role.');
-  if (username.length < 5 || username.length > 15) return staffAccountError('Username must be 5–15 characters.', 'newStaffUsername');
+  if (username.length < 4 || username.length > 30) return staffAccountError('Username must be 4–30 characters.', 'newStaffUsername');
   if (!/^[a-z0-9._-]+$/.test(username)) return staffAccountError('Username may contain letters, numbers, dot, dash, or underscore.', 'newStaffUsername');
   if (USERS[username]) return staffAccountError('That username already exists.', 'newStaffUsername');
-  if (password.length < 8 || password.length > 10) return staffAccountError('Password must be 8–10 characters.', 'newStaffPassword');
+  if (password.length < 8 || password.length > 64) return staffAccountError('Password must be 8–64 characters.', 'newStaffPassword');
 
   const accounts = Object.values(USERS).map(account => ({ ...account }));
   const nextId = Math.max(0, ...accounts.map(account => Number(account.id) || 0)) + 1;
@@ -1188,7 +1344,7 @@ function saveStaffAccount(id) {
   const username = $('#staff-user-' + id).value.trim().toLowerCase();
   if (!name) return staffAccountError('Enter the staff member name.', 'staff-name-' + id);
   if (!ROLE_DEFINITIONS.some(r => r.key === role)) return staffAccountError('Select a valid role.');
-  if (username.length < 5 || username.length > 15) return staffAccountError('Username must be 5–15 characters.', 'staff-user-' + id);
+  if (username.length < 4 || username.length > 30) return staffAccountError('Username must be 4–30 characters.', 'staff-user-' + id);
   if (!/^[a-z0-9._-]+$/.test(username)) return staffAccountError('Username may contain letters, numbers, dot, dash, or underscore.', 'staff-user-' + id);
   if (USERS[username] && USERS[username].id !== id) return staffAccountError('That username already exists.', 'staff-user-' + id);
   if (current.username === user.username && role !== 'admin') return staffAccountError('You cannot remove administrator role from your own account.');

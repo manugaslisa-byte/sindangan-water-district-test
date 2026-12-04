@@ -67,7 +67,7 @@ function amountDueOn(bill, date = today()) {
 
 /* Creates a bill from a meter reading. Throws an Error with a message that
    the screen shows to the user when something is wrong. */
-function generateBill({ account, present, readingDate, readBy, remarks = '' }) {
+async function generateBill({ account, present, readingDate, readBy, remarks = '' }) {
   const cfg = DATA.config;
   const customer = customerOf(account);
   if (!customer) throw new Error('Customer not found.');
@@ -91,7 +91,14 @@ function generateBill({ account, present, readingDate, readBy, remarks = '' }) {
   const arrears = 0;
   const total = amount;
   const lastBill = [...DATA.bills].reverse().find(b => b.account === account);
-  const number = nextNumber(cfg.nextBill, DATA.bills, 'no');
+  const previousReading = customer.lastReading;
+  const number = cloudWritesEnabled
+    ? await cloudTakeReservedNumber('bill')
+    : nextNumber(cfg.nextBill, DATA.bills, 'no');
+  if (customer.lastReading !== previousReading
+    || DATA.bills.some(b => b.account === account && b.readingDate.slice(0, 7) === readingDate.slice(0, 7))) {
+    throw new Error("This consumer's billing record changed while the bill was being prepared. Review the latest reading and try again.");
+  }
 
   const bill = {
     no: String(number).padStart(7, '0'),
@@ -129,7 +136,7 @@ function generateBill({ account, present, readingDate, readBy, remarks = '' }) {
 
 /* The teller records a payment made at the office. A smaller payment makes
    the bill "Partial"; a full payment makes it "Paid". */
-function recordPayment({ account, billNo, tendered, teller }) {
+async function recordPayment({ account, billNo, tendered, teller }) {
   const cfg = DATA.config;
   const bill = DATA.bills.find(b => b.no === billNo && b.account === account && isOpen(b));
   if (!bill) throw new Error('Select an unpaid monthly bill for this consumer.');
@@ -138,11 +145,16 @@ function recordPayment({ account, billNo, tendered, teller }) {
 
   const due = amountDueOn(bill);
   const applied = Math.min(tendered, due);
+  const number = cloudWritesEnabled
+    ? await cloudTakeReservedNumber('receipt')
+    : nextNumber(cfg.nextReceipt, DATA.payments, 'or');
+  if (!isOpen(bill) || !DATA.bills.includes(bill)) {
+    throw new Error('This bill changed while the payment was being prepared. Review its latest status and try again.');
+  }
   bill.paid = round2(bill.paid + applied);
   const balance = amountDueOn(bill);
   bill.status = balance <= 0 ? 'Paid' : 'Partial';
 
-  const number = nextNumber(cfg.nextReceipt, DATA.payments, 'or');
   const payment = {
     or: String(number).padStart(6, '0'),
     account,
@@ -165,7 +177,7 @@ function recordPayment({ account, billNo, tendered, teller }) {
 /* Applies one tendered amount to the selected open months, oldest first.
    The amount may be short (leaving later months unpaid) or exceed the total
    due (the excess is returned as change on the final receipt). */
-function recordPayments({ account, billNos, tendered, teller }) {
+async function recordPayments({ account, billNos, tendered, teller }) {
   const bills = [...new Set(billNos)]
     .map(no => DATA.bills.find(b => b.no === no && b.account === account && isOpen(b)))
     .filter(Boolean)
@@ -182,7 +194,7 @@ function recordPayments({ account, billNos, tendered, teller }) {
     const due = amountDueOn(bills[i]);
     const appliedTender = Math.min(remaining, due);
     const receiptTender = i === bills.length - 1 ? appliedTender + Math.max(0, remaining - appliedTender) : appliedTender;
-    payments.push(recordPayment({
+    payments.push(await recordPayment({
       account,
       billNo: bills[i].no,
       tendered: receiptTender,

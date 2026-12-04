@@ -11,9 +11,7 @@ const $ = selector => document.querySelector(selector);
 
 // Escape text before putting it inside HTML (prevents broken pages)
 const esc = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const displayAddress = address => String(address || '')
-  .replace(/^\s*(?:purok\s+)?\d+\s*,\s*(?=zone\b)/i, '')
-  .replace(/^\s*purok\s+/i, '');
+const displayAddress = address => String(address || '').trim();
 
 const round2 = n => Math.round(n * 100) / 100;     // keep money to 2 decimals
 const formatNumber = n => {
@@ -56,7 +54,7 @@ function fmtDate(iso) {                              // "2026-02-05" -> "02/05/2
 
 /* ---------- role-based accounts (stored on this device, not server-secured) ---------- */
 const ROLE_DEFINITIONS = [
-  { id: 1, key: 'admin', name: 'Admin' },
+  { id: 1, key: 'admin', name: 'Administrator' },
   { id: 2, key: 'cashier', name: 'Cashier' },
   { id: 3, key: 'reader', name: 'Meter Reader' },
   { id: 4, key: 'teller', name: 'Teller' }
@@ -100,11 +98,14 @@ function loadUsers() {
       const current = saved[defaultUser.role] || {};
       const legacy = LEGACY_USERS[defaultUser.role];
       const isUnchangedLegacy = current.username === legacy.username && current.password === legacy.password;
-      const username = typeof current.username === 'string' && current.username.trim().length >= 5 && current.username.trim().length <= 15
+      const username = typeof current.username === 'string'
+        && current.username.trim().length >= 4
+        && current.username.trim().length <= 30
+        && /^[a-z0-9._-]+$/.test(current.username.trim().toLowerCase())
         ? current.username.trim().toLowerCase()
         : defaultUser.username;
       const password = isUnchangedLegacy || typeof current.password !== 'string'
-        || current.password.length < 8 || current.password.length > 10
+        || current.password.length < 8 || current.password.length > 64
         ? defaultUser.password : current.password;
       return { ...defaultUser, username, password };
     });
@@ -114,7 +115,7 @@ function loadUsers() {
     if (!account || typeof account.username !== 'string' || typeof account.password !== 'string'
       || !ROLE_DEFINITIONS.some(role => role.key === account.role)) return;
     const username = account.username.trim().toLowerCase();
-    if (username.length < 5 || username.length > 15 || USERS[username]) return;
+    if (username.length < 4 || username.length > 30 || !/^[a-z0-9._-]+$/.test(username) || USERS[username]) return;
     let id = Number.isInteger(account.id) && account.id > 0 && !userIds.has(account.id) ? account.id : nextUserId;
     while (userIds.has(id)) id += 1;
     userIds.add(id);
@@ -217,6 +218,7 @@ const DEFAULT_DATA = {
   staff: {},         // per username: last login, password changed
   loginFails: {},    // wrong-password counter per username
   bills: [],         // generated bills             (billing.js generateBill)
+  readingEntries: [], // meter-reading inputs, including invalid attempts
   payments: [],      // payments taken by the teller (billing.js recordPayment)
   remittances: [],   // teller turns collections over to the cashier
   deposits: [],      // cashier deposits the collections in the bank
@@ -241,6 +243,7 @@ const DEFAULT_DATA = {
    and the old bills take the zone of their customer. */
 function fixOldData(data) {
   if (!Array.isArray(data.audit)) data.audit = [];
+  if (!Array.isArray(data.readingEntries)) data.readingEntries = [];
   if (!data.staff || typeof data.staff !== 'object') data.staff = {};
   if (!data.loginFails || typeof data.loginFails !== 'object') data.loginFails = {};
   data.customers = (data.customers || []).filter(c => c.account !== '021-200-103');
@@ -287,33 +290,145 @@ function audit(action, target = '', detail = '', ok = true, actor, role) {
   saveData();
 }
 
-/* ---------- backup and restore (downloads a .json file) ---------- */
-function downloadBackup() {
-  const blob = new Blob([JSON.stringify(DATA, null, 2)], { type: 'application/json' });
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = 'swd-backup-' + today() + '.json';
-  link.click();
-  audit('BACKUP DOWNLOADED', 'JSON file');
+/* ---------- administrator-only encrypted backup and restore ---------- */
+const BACKUP_FORMAT = 'swd-billing-backup';
+const BACKUP_KDF_ITERATIONS = 310000;
+
+function backupBase64(bytes) {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 32768) {
+    binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(offset, offset + 32768)));
+  }
+  return btoa(binary);
 }
 
-function restoreBackup(file) {
+function backupFromBase64(text) {
+  const binary = atob(text);
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+
+async function backupEncryptionKey(password, salt, usages) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error('Secure backup encryption is unavailable in this browser.');
+  }
+  const material = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey({
+    name: 'PBKDF2',
+    salt,
+    iterations: BACKUP_KDF_ITERATIONS,
+    hash: 'SHA-256'
+  }, material, { name: 'AES-GCM', length: 256 }, false, usages);
+}
+
+async function encryptBillingBackup(payload, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await backupEncryptionKey(password, salt, ['encrypt']);
+  const encrypted = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(JSON.stringify(payload))
+  );
+  return JSON.stringify({
+    format: BACKUP_FORMAT,
+    version: 1,
+    kdf: { name: 'PBKDF2-SHA-256', iterations: BACKUP_KDF_ITERATIONS, salt: backupBase64(salt) },
+    cipher: { name: 'AES-GCM', iv: backupBase64(iv) },
+    data: backupBase64(new Uint8Array(encrypted))
+  }, null, 2);
+}
+
+async function decryptBillingBackup(envelope, password) {
+  if (!envelope || envelope.format !== BACKUP_FORMAT || envelope.version !== 1
+    || !envelope.kdf || envelope.kdf.name !== 'PBKDF2-SHA-256'
+    || envelope.kdf.iterations !== BACKUP_KDF_ITERATIONS
+    || !envelope.cipher || envelope.cipher.name !== 'AES-GCM'
+    || typeof envelope.kdf.salt !== 'string' || typeof envelope.cipher.iv !== 'string'
+    || typeof envelope.data !== 'string') {
+    throw new Error('This encrypted backup format is not supported.');
+  }
+  const key = await backupEncryptionKey(password, backupFromBase64(envelope.kdf.salt), ['decrypt']);
+  const decrypted = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: backupFromBase64(envelope.cipher.iv) },
+    key,
+    backupFromBase64(envelope.data)
+  );
+  return JSON.parse(new TextDecoder().decode(decrypted));
+}
+
+async function downloadBackup() {
+  if (!user || user.role !== 'admin') return appAlert('Only an administrator can create a billing backup.');
+  let payload;
+  try {
+    await cloudFlush();
+    payload = await cloudLoadAdminBackup();
+  } catch (error) {
+    return appAlert(error.message || 'Could not load the latest online billing records.');
+  }
+  const password = window.prompt('Create a backup password (at least 12 characters). Keep it somewhere safe; it cannot be recovered.');
+  if (password === null) return;
+  if (password.length < 12) return appAlert('Use a backup password with at least 12 characters.');
+  const confirmation = window.prompt('Enter the backup password again to confirm.');
+  if (confirmation === null) return;
+  if (password !== confirmation) return appAlert('The backup passwords do not match.');
+  try {
+    const encrypted = await encryptBillingBackup(payload, password);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([encrypted], { type: 'application/json' }));
+    link.download = 'swd-cloud-backup-' + today() + '.swdbackup';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    audit('BACKUP DOWNLOADED', 'Encrypted online cloud backup');
+  } catch (error) {
+    appAlert(error.message || 'Could not encrypt the billing backup.');
+  }
+}
+
+async function restoreBackup(file) {
   if (!file) return;
+  if (!user || user.role !== 'admin') return appAlert('Only an administrator can restore a billing backup.');
+  try {
+    await cloudLoadAdminBackup();
+  } catch (error) {
+    return appAlert(error.message || 'Connect as an administrator before restoring a backup.');
+  }
+  if (file.size > 10 * 1024 * 1024) return appAlert('This backup file is too large to restore.');
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
-      const data = JSON.parse(reader.result);
-      const ok = ['customers', 'bills', 'payments', 'remittances', 'deposits', 'config'].every(k => data[k]);
-      if (!ok || !data.config.rates) throw new Error('bad file');
-      showAppConfirmation('Restore backup?', 'Replace all data on this device with the backup?', () => {
-        DATA = fixOldData(data);
-        saveData();
-        audit('BACKUP RESTORED', 'JSON file');
-        render();
-      });
-    } catch (e) {
-      appAlert('That is not a valid backup file.', 'Unable to restore backup');
+      let data = JSON.parse(reader.result);
+      let legacyUnencrypted = false;
+      if (data && data.format === BACKUP_FORMAT) {
+        const password = window.prompt('Enter the password for this encrypted backup.');
+        if (password === null) return;
+        data = await decryptBillingBackup(data, password);
+      } else {
+        legacyUnencrypted = true;
+      }
+      const ok = data && ['customers', 'bills', 'payments', 'remittances', 'deposits', 'config']
+        .every(key => data[key])
+        && data.config.rates;
+      if (!ok) throw new Error('The selected file is not a valid billing backup.');
+      showAppConfirmation(
+        'Restore backup?',
+        `Replace the current online billing records with this backup? This affects all authorized users.${legacyUnencrypted ? ' This older file is not encrypted and may contain private consumer information.' : ''}`,
+        () => {
+          DATA = fixOldData(data);
+          saveData();
+          audit('BACKUP RESTORED', 'Encrypted or legacy JSON file');
+          render();
+        }
+      );
+    } catch (error) {
+      appAlert(error.message || 'That is not a valid backup or the password is incorrect.', 'Unable to restore backup');
     }
   };
+  reader.onerror = () => appAlert('Could not read the selected backup file.', 'Unable to restore backup');
   reader.readAsText(file);
 }

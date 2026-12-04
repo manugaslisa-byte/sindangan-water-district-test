@@ -117,9 +117,11 @@ function receiptText(payment) {
 function printCard(text) {
   return `<div class="card"><h3>Print preview (58 mm)</h3>
     <pre id="pt">${esc(text)}</pre>
-    <button class="p" onclick="printBluetooth()">Print via Bluetooth</button>
-    <button class="s" onclick="connectPrinter()">Connect printer</button>
-    <button class="s" onclick="printBrowser()">Browser print</button>
+    <div class="printer-actions">
+      <button class="p" onclick="printBluetooth()">Print via Bluetooth</button>
+      <button class="s" onclick="connectPrinter()">Connect printer</button>
+      <button class="s" onclick="printBrowser()">Browser print</button>
+    </div>
     <p class="printer-status mut" role="status" aria-live="polite"></p>
     <details class="printer-help">
       <summary>How to connect a Bluetooth printer</summary>
