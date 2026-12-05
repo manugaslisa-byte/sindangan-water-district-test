@@ -126,6 +126,21 @@ function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function sameCustomerAccounts(expected: BillingPayload, persisted: BillingPayload): boolean {
+  const accounts = (payload: BillingPayload) => payload.customers.map((customer) =>
+    customer && typeof customer === "object" && !Array.isArray(customer)
+      ? String((customer as Record<string, unknown>).account || "")
+      : ""
+  );
+  const expectedAccounts = accounts(expected);
+  const persistedAccounts = accounts(persisted);
+  return expectedAccounts.every(Boolean)
+    && persistedAccounts.every(Boolean)
+    && new Set(expectedAccounts).size === expectedAccounts.length
+    && new Set(persistedAccounts).size === persistedAccounts.length
+    && sameValue([...expectedAccounts].sort(), [...persistedAccounts].sort());
+}
+
 function mergeRecordArray(
   key: string,
   base: unknown[],
@@ -907,10 +922,15 @@ Deno.serve(async (request: Request) => {
       if (!initialSave.ok) return jsonResponse({ error: "Could not save billing records." }, 502);
       const initialRows = await initialSave.json();
       if (initialRows.length) {
+        const persistedPayload = initialRows[0].payload;
+        if (!isBillingPayload(persistedPayload)
+          || !sameCustomerAccounts(incomingPayload, persistedPayload)) {
+          return jsonResponse({ error: "The online save did not confirm all consumer records. Changes remain on this device; contact the administrator." }, 502);
+        }
         return jsonResponse({
           state: {
             revision: initialRows[0].revision,
-            payload: visiblePayload(incomingPayload, profile),
+            payload: visiblePayload(persistedPayload, profile),
           },
         });
       }
@@ -945,10 +965,15 @@ Deno.serve(async (request: Request) => {
       if (!saveResponse.ok) return jsonResponse({ error: "Could not save billing records." }, 502);
       const savedRows = await saveResponse.json();
       if (savedRows.length) {
+        const persistedPayload = savedRows[0].payload;
+        if (!isBillingPayload(persistedPayload)
+          || !sameCustomerAccounts(mergeResult.payload, persistedPayload)) {
+          return jsonResponse({ error: "The online save did not confirm all consumer records. Changes remain on this device; contact the administrator." }, 502);
+        }
         return jsonResponse({
           state: {
             revision: savedRows[0].revision,
-            payload: visiblePayload(mergeResult.payload, profile),
+            payload: visiblePayload(persistedPayload, profile),
           },
         });
       }

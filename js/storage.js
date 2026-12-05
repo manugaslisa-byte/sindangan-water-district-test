@@ -371,12 +371,8 @@ async function downloadBackup() {
   } catch (error) {
     return appAlert(error.message || 'Could not load the latest online billing records.');
   }
-  const password = window.prompt('Create a backup password (at least 12 characters). Keep it somewhere safe; it cannot be recovered.');
+  const password = await requestBackupPassword();
   if (password === null) return;
-  if (password.length < 12) return appAlert('Use a backup password with at least 12 characters.');
-  const confirmation = window.prompt('Enter the backup password again to confirm.');
-  if (confirmation === null) return;
-  if (password !== confirmation) return appAlert('The backup passwords do not match.');
   try {
     const encrypted = await encryptBillingBackup(payload, password);
     const link = document.createElement('a');
@@ -388,6 +384,97 @@ async function downloadBackup() {
   } catch (error) {
     appAlert(error.message || 'Could not encrypt the billing backup.');
   }
+}
+
+let backupPreviewPayload = null;
+
+function readBackupFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read the backup file.'));
+    reader.readAsText(file);
+  });
+}
+
+async function previewBackup(file) {
+  if (!file) return;
+  if (!user || user.role !== 'admin') return appAlert('Only an administrator can preview a backup.');
+  if (file.size > 10 * 1024 * 1024) return appAlert('This backup file is too large to preview.');
+  try {
+    let payload = JSON.parse(await readBackupFile(file));
+    if (payload && payload.format === BACKUP_FORMAT) {
+      const password = await requestBackupPassword('open');
+      if (password === null) return;
+      try {
+        payload = await decryptBillingBackup(payload, password);
+      } catch (error) {
+        if (error.message === 'This encrypted backup format is not supported.') throw error;
+        throw new Error('Could not open the backup. Check the password and try again.');
+      }
+    }
+    if (!payload || !Array.isArray(payload.customers)) {
+      throw new Error('The selected file is not a valid billing backup.');
+    }
+    backupPreviewPayload = payload;
+    $('#backupPreviewSearch').value = '';
+    renderBackupPreview();
+    $('#backupPreviewDialog').showModal();
+  } catch (error) {
+    appAlert(error.message || 'Could not open the backup file.', 'Unable to preview backup');
+  }
+}
+
+function renderBackupPreview() {
+  if (!backupPreviewPayload) return;
+  const customers = backupPreviewPayload.customers.filter(customer =>
+    customer && typeof customer === 'object' && customer.account != null
+  );
+  const customersByAccount = new Map(customers.map(customer => [String(customer.account), customer]));
+  const addedEntries = (Array.isArray(backupPreviewPayload.audit) ? backupPreviewPayload.audit : [])
+    .filter(entry => entry && typeof entry === 'object' && entry.action === 'CONSUMER ADDED');
+  const foundCount = addedEntries.filter(entry => customersByAccount.has(String(entry.target || ''))).length;
+  const query = $('#backupPreviewSearch').value.trim().toLowerCase();
+  const matches = addedEntries
+    .filter(entry => {
+      const account = String(entry.target || '');
+      const customer = customersByAccount.get(account);
+      return `${account} ${entry.detail || ''} ${customer ? customer.name || '' : ''}`.toLowerCase().includes(query);
+    })
+    .sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+  const visible = matches.slice(0, 300);
+  $('#backupPreviewSummary').textContent =
+    `Consumers in backup: ${customers.length}. Consumer Added entries: ${addedEntries.length}. `
+    + `Found in backup: ${foundCount}; not found: ${addedEntries.length - foundCount}.`;
+  $('#backupPreviewContent').innerHTML = visible.length
+    ? `<div class="tw backup-preview-table"><table><tr><th>Added at</th><th>Account number</th><th>Name in log</th><th>Consumer record</th></tr>
+        ${visible.map(entry => {
+          const account = String(entry.target || '');
+          const customer = customersByAccount.get(account);
+          const date = entry.ts && !Number.isNaN(new Date(entry.ts).getTime())
+            ? new Date(entry.ts).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' })
+            : '';
+          return `<tr><td>${esc(date)}</td><td>${esc(account)}</td><td>${esc(entry.detail || '')}</td>
+            <td>${customer ? esc(customer.name || 'Found') : 'Not found in backup'}</td></tr>`;
+        }).join('')}
+      </table></div>${matches.length > visible.length ? `<p class="mut">Showing the first ${visible.length} matches. Search to narrow the results.</p>` : ''}`
+    : '<p class="mut">No matching Consumer Added entries in this backup.</p>';
+}
+
+function closeBackupPreview() {
+  const dialog = $('#backupPreviewDialog');
+  if (dialog && dialog.open) dialog.close();
+  clearBackupPreview();
+}
+
+function clearBackupPreview() {
+  backupPreviewPayload = null;
+  const search = $('#backupPreviewSearch');
+  const content = $('#backupPreviewContent');
+  const summary = $('#backupPreviewSummary');
+  if (search) search.value = '';
+  if (content) content.textContent = '';
+  if (summary) summary.textContent = '';
 }
 
 async function restoreBackup(file) {
@@ -405,7 +492,7 @@ async function restoreBackup(file) {
       let data = JSON.parse(reader.result);
       let legacyUnencrypted = false;
       if (data && data.format === BACKUP_FORMAT) {
-        const password = window.prompt('Enter the password for this encrypted backup.');
+        const password = await requestBackupPassword('open');
         if (password === null) return;
         data = await decryptBillingBackup(data, password);
       } else {

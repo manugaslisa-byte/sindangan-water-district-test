@@ -23,6 +23,7 @@ let cloudReconnectPassword = '';
 let cloudSyncInProgress = false;
 let cloudActiveController = null;
 let cloudRetryTimer = null;
+let cloudSaveIntegrityWarningShown = false;
 const cloudNumberReservationQueues = {
   bill: Promise.resolve(),
   receipt: Promise.resolve()
@@ -30,6 +31,16 @@ const cloudNumberReservationQueues = {
 
 function cloudClone(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+function cloudHasCustomerAccounts(expectedPayload, savedPayload) {
+  if (!expectedPayload || !Array.isArray(expectedPayload.customers)
+    || !savedPayload || !Array.isArray(savedPayload.customers)) return false;
+  const savedAccounts = new Set(savedPayload.customers
+    .filter(customer => customer && typeof customer.account === 'string')
+    .map(customer => customer.account));
+  return expectedPayload.customers.every(customer =>
+    customer && typeof customer.account === 'string' && savedAccounts.has(customer.account));
 }
 
 function cloudBase64(bytes) {
@@ -712,18 +723,8 @@ async function cloudDownloadPendingDraft() {
     if (typeof appAlert === 'function') appAlert(error.message || 'Could not open the saved changes.');
     return;
   }
-  const password = window.prompt('Create a backup password (at least 12 characters). Keep it somewhere safe; it cannot be recovered.');
+  const password = await requestBackupPassword();
   if (password === null) return;
-  if (password.length < 12) {
-    appAlert('Use a backup password with at least 12 characters.');
-    return;
-  }
-  const confirmation = window.prompt('Enter the backup password again to confirm.');
-  if (confirmation === null) return;
-  if (password !== confirmation) {
-    appAlert('The backup passwords do not match.');
-    return;
-  }
   let encrypted;
   try {
     encrypted = await encryptBillingBackup(JSON.parse(draft), password);
@@ -794,6 +795,11 @@ function cloudScheduleSave(payload) {
     try {
       const basePayload = cloudClone(cloudBasePayload || snapshot);
       const result = await cloudSaveState(snapshot, cloudRevision, basePayload);
+      if (!result.state || !cloudHasCustomerAccounts(snapshot, result.state.payload)) {
+        const error = new Error('The online system did not confirm all consumers. Your changes are saved on this device and will be retried.');
+        error.code = 'CUSTOMERS_NOT_CONFIRMED';
+        throw error;
+      }
       cloudRevision = Number(result.state.revision);
       cloudBasePayload = cloudClone(result.state.payload || snapshot);
       if (JSON.stringify(cloudLatestPendingPayload) === JSON.stringify(snapshot)) {
@@ -803,6 +809,7 @@ function cloudScheduleSave(payload) {
         cloudDirty = false;
         cloudLatestPendingPayload = null;
         cloudClearPending(cloudCurrentUsername);
+        cloudSaveIntegrityWarningShown = false;
       } else {
         cloudStorePending(cloudCurrentUsername, cloudLatestPendingPayload, cloudRevision, cloudBasePayload);
         cloudUpdateOfflineRevision(cloudCurrentUsername, cloudLatestPendingPayload, cloudRevision);
@@ -820,6 +827,10 @@ function cloudScheduleSave(payload) {
         );
       } else {
         cloudOfflineMode = true;
+        if (error.code === 'CUSTOMERS_NOT_CONFIRMED' && !cloudSaveIntegrityWarningShown) {
+          cloudSaveIntegrityWarningShown = true;
+          appAlert(error.message, 'Cloud save not confirmed');
+        }
         cloudUpdateSavingState();
         cloudScheduleRetry();
       }
@@ -1009,7 +1020,7 @@ async function cloudSignOut() {
     });
     if (!response.ok) throw new Error('Could not confirm that you were signed out.');
   } catch (error) {
-    loginError = 'You are signed out on this device, but we could not confirm that your online sign-in has ended. Please contact the administrator if you need help.';
+    loginError = 'You are signed out here. The online system did not confirm it. Your account and records are safe.';
   } finally {
     cloudClearSession();
     if (!user && loginError && typeof render === 'function') render();

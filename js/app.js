@@ -299,6 +299,8 @@ function closeTerms() {
 }
 
 let appDialogConfirmAction = null;
+let backupPasswordResolver = null;
+let backupPasswordMode = 'create';
 
 function showAppDialog(title, message) {
   const dialog = $('#appDialog');
@@ -339,6 +341,77 @@ function confirmAppDialog() {
   const action = appDialogConfirmAction;
   closeAppDialog();
   if (action) action();
+}
+
+function requestBackupPassword(mode = 'create') {
+  const dialog = $('#backupPasswordDialog');
+  if (!dialog) return Promise.resolve(null);
+  backupPasswordMode = mode;
+  const creating = mode === 'create';
+  resetBackupPasswordField('backupPassword');
+  resetBackupPasswordField('backupPasswordConfirm');
+  $('#backupPasswordError').textContent = '';
+  $('#backupPasswordTitle').textContent = creating ? 'Create a password for your backup' : 'Open your backup';
+  $('#backupPasswordMessage').textContent = creating
+    ? 'Use at least 12 characters. You will need this password to open the backup.'
+    : 'Enter the password you made when you downloaded this backup.';
+  $('#backupPasswordConfirmGroup').hidden = !creating;
+  $('#backupPassword').minLength = creating ? 12 : 0;
+  $('#backupPasswordSubmit').textContent = creating ? 'Create backup' : 'Open backup';
+  return new Promise(resolve => {
+    backupPasswordResolver = resolve;
+    dialog.showModal();
+    $('#backupPassword').focus();
+  });
+}
+
+function finishBackupPasswordDialog(password = null) {
+  const resolve = backupPasswordResolver;
+  backupPasswordResolver = null;
+  const dialog = $('#backupPasswordDialog');
+  if (dialog && dialog.open) dialog.close();
+  resetBackupPasswordField('backupPassword');
+  resetBackupPasswordField('backupPasswordConfirm');
+  if (resolve) resolve(password);
+}
+
+function resetBackupPasswordField(inputId) {
+  const input = $('#' + inputId);
+  if (!input) return;
+  input.value = '';
+  input.type = 'password';
+  const button = input.parentElement.querySelector('.password-toggle');
+  if (!button) return;
+  button.setAttribute('aria-label', 'Show password');
+  button.title = 'Show password';
+  button.innerHTML = passwordVisibilityIcon(false);
+}
+
+function handleBackupPasswordDialogClose() {
+  if (backupPasswordResolver) finishBackupPasswordDialog();
+}
+
+function submitBackupPassword(event) {
+  event.preventDefault();
+  const password = $('#backupPassword').value;
+  const confirmation = $('#backupPasswordConfirm').value;
+  const error = $('#backupPasswordError');
+  if (!password) {
+    error.textContent = 'Enter the backup password.';
+    $('#backupPassword').focus();
+    return;
+  }
+  if (backupPasswordMode === 'create' && password.length < 12) {
+    error.textContent = 'The password must be at least 12 characters.';
+    $('#backupPassword').focus();
+    return;
+  }
+  if (backupPasswordMode === 'create' && password !== confirmation) {
+    error.textContent = 'The backup passwords do not match.';
+    $('#backupPasswordConfirm').focus();
+    return;
+  }
+  finishBackupPasswordDialog(password);
 }
 
 function passwordVisibilityIcon(visible) {
@@ -469,6 +542,41 @@ function render() {
         <div class="app-dialog-actions">
           <button id="appDialogCancel" type="button" class="s" onclick="closeAppDialog()">Cancel</button>
           <button type="button" class="p" onclick="confirmAppDialog()">OK</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="backupPasswordDialog" aria-labelledby="backupPasswordTitle" onclose="handleBackupPasswordDialogClose()">
+      <form class="app-dialog-content" novalidate onsubmit="submitBackupPassword(event)">
+        <h2 id="backupPasswordTitle">Create a password for your backup</h2>
+        <p id="backupPasswordMessage">Use at least 12 characters. You will need this password to open the backup.</p>
+        <label for="backupPassword">Password</label>
+        <div class="password-field">
+          <input id="backupPassword" type="password" autocomplete="new-password" minlength="12" required>
+          <button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('backupPassword',this)">${passwordVisibilityIcon(false)}</button>
+        </div>
+        <div id="backupPasswordConfirmGroup">
+          <label for="backupPasswordConfirm">Type the password again</label>
+          <div class="password-field">
+            <input id="backupPasswordConfirm" type="password" autocomplete="new-password" minlength="12" required>
+            <button type="button" class="password-toggle" aria-label="Show password" title="Show password" onclick="togglePasswordVisibility('backupPasswordConfirm',this)">${passwordVisibilityIcon(false)}</button>
+          </div>
+        </div>
+        <p id="backupPasswordError" class="form-error" role="alert" aria-live="polite"></p>
+        <div class="app-dialog-actions">
+          <button type="button" class="s" onclick="finishBackupPasswordDialog()">Cancel</button>
+          <button id="backupPasswordSubmit" type="submit" class="p">Create backup</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="backupPreviewDialog" aria-labelledby="backupPreviewTitle" onclose="clearBackupPreview()">
+      <div class="backup-preview-content">
+        <h2 id="backupPreviewTitle">Backup contents</h2>
+        <p id="backupPreviewSummary" class="mut"></p>
+        <label for="backupPreviewSearch">Search by account number or name</label>
+        <input id="backupPreviewSearch" type="search" placeholder="Account number or name" oninput="renderBackupPreview()">
+        <div id="backupPreviewContent"></div>
+        <div class="app-dialog-actions">
+          <button type="button" class="s" onclick="closeBackupPreview()">Close</button>
         </div>
       </div>
     </dialog>`;

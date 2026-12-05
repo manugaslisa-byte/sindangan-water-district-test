@@ -176,6 +176,10 @@ function customerRows(query = '') {
 }
 
 function showCustomerInList(account) {
+  tab = 'customers';
+  consumerRecordAccount = null;
+  editingConsumerAccount = null;
+  saveSession();
   render();
   const search = $('#customerSearch');
   if (!search) return;
@@ -1342,14 +1346,15 @@ function settingsCards() {
         <label>Disconnection after (days)<input id="s5" type="number" value="${k.disconnectionDays}"></label>
       </div><button class="p" onclick="saveSettings()">Save rates</button></div>`;
   const pendingDraftHtml = localStorage.getItem(CLOUD_DRAFT_KEY)
-    ? `<div class="card"><h4>Saved changes on this device</h4>
-        <p class="mut">These changes have not been confirmed in the cloud. This creates an encrypted copy only; it does not upload or clear the saved changes. Keep the backup password private.</p>
-        <button class="s" onclick="cloudDownloadPendingDraft()">Create encrypted copy</button></div>`
+    ? `<div class="card"><h4>Changes saved on this device</h4>
+        <p class="mut">These changes are not online yet. Downloading a password-protected copy will not send or remove them. Keep the password safe.</p>
+        <button class="s" onclick="cloudDownloadPendingDraft()">Download a copy</button></div>`
     : '';
-  const backupHtml = `<div class="card"><h3>Secure cloud backup</h3>
-      <p class="mut">Available only to an online administrator. The backup contains the latest cloud-saved billing records and is encrypted with a password you create. It does not include unsent changes on this device.</p>
-      <button class="s" onclick="downloadBackup()">Download encrypted cloud backup</button>
-      <label>Restore a backup<input type="file" accept=".swdbackup,.json" onchange="restoreBackup(this.files[0])"></label></div>${pendingDraftHtml}`;
+  const backupHtml = `<div class="card"><h3>Download or use a backup</h3>
+      <p class="mut">Only an administrator with internet can download the latest billing records saved online. Create a password to protect the backup. Changes on this device that are not online yet will not be included.</p>
+      <button class="s" onclick="downloadBackup()">Download backup</button>
+      <label>View backup contents without changing records<input type="file" accept=".swdbackup,.json" onchange="previewBackup(this.files[0]);this.value=''"></label>
+      <label>Replace current records using a backup<input type="file" accept=".swdbackup,.json" onchange="restoreBackup(this.files[0])"></label></div>${pendingDraftHtml}`;
   return { ratesHtml, backupHtml };
 }
 
