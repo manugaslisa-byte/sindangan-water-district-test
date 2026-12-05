@@ -829,7 +829,10 @@ function cloudScheduleSave(payload) {
         cloudOfflineMode = true;
         if (error.code === 'CUSTOMERS_NOT_CONFIRMED' && !cloudSaveIntegrityWarningShown) {
           cloudSaveIntegrityWarningShown = true;
-          appAlert(error.message, 'Cloud save not confirmed');
+          appAlert(
+            'This consumer is saved on this device. We could not confirm it online. The app will try again. Please do not add it again.',
+            'Consumer saved on this device'
+          );
         }
         cloudUpdateSavingState();
         cloudScheduleRetry();
