@@ -316,10 +316,10 @@ function cloudUpdateSavingState() {
   const status = document.getElementById('cloudStatus');
   if (!status) return;
   status.textContent = !navigator.onLine
-    ? (cloudDirty ? 'Saved on this device; will sync when online' : 'No internet — viewing saved data')
+    ? (cloudDirty ? 'Saved on this device. Waiting for internet.' : 'No internet. Showing saved records.')
     : cloudOfflineMode
-      ? 'Saved on this device; cloud sync will retry automatically'
-      : cloudDirty ? 'Saved on this device; syncing to cloud' : 'All changes saved online';
+      ? 'Saved on this device. Trying again online.'
+      : cloudDirty ? 'Sending changes online…' : 'All changes saved online.';
 }
 
 async function cloudHandleChangedStaffAccount(profile, state, basePayload) {

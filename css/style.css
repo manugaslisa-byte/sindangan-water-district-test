@@ -6,13 +6,14 @@
 html{scroll-padding-top:env(safe-area-inset-top,0px) }
 *{box-sizing:border-box }
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif }
-header{position:relative;background:var(--pri);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px }
+header{background:var(--pri);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px }
 /* in dark mode the header is light blue, so its text must be dark */
 @media (prefers-color-scheme:dark){ header{color:#06121c } }
 header b{font-size:17px }
-header small{display:block;opacity:.8 }
+header small{display:block;opacity:.8;overflow-wrap:anywhere }
 header button{background:transparent;border:1px solid currentColor;color:inherit;border-radius:6px;padding:6px 10px }
-.header-actions{position:absolute;top:50%;right:16px;transform:translateY(-50%);display:flex!important;flex:0 0 auto!important;width:max-content;align-items:center;justify-content:flex-start;gap:0;margin:0;white-space:nowrap }
+.header-info{flex:1;min-width:0 }
+.header-actions{position:static;transform:none;display:flex!important;flex:0 0 auto!important;width:max-content;align-items:center;justify-content:flex-start;gap:0;margin:0;white-space:nowrap }
 .header-actions button{flex:0 0 auto;margin:0 }
 .header-actions button+button{margin-left:-1px }
 nav{display:flex;overflow-x:auto;background:var(--card);border-bottom:2px solid var(--bd) }
@@ -163,6 +164,11 @@ label.records-date{display:flex;align-items:center;gap:8px;margin:0;color:var(--
   .records-filters{grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
 }
 @media(max-width:520px){
+  header{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"title actions" "meta meta";column-gap:8px;row-gap:2px;align-items:start }
+  .header-info{display:contents }
+  .header-info b{grid-area:title }
+  .header-info small{grid-area:meta }
+  .header-actions{grid-area:actions;align-self:start }
   .records-page{padding:14px }
   .records-filters{grid-template-columns:1fr }
 }

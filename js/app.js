@@ -531,7 +531,7 @@ function render() {
 
   const menu = MENU[user.role].map(t => `<button class="${t === tab ? 'on' : ''}" onclick="go('${t}')">${TAB_NAMES[t]}</button>`).join('');
   const backButton = pageHistory.length ? '<button type="button" onclick="goBack()">Back</button>' : '';
-  app.innerHTML = `<header><div><b>Sindangan Water District</b><small>${esc(roleName(user.role))} | <span id="cloudStatus"></span></small></div>
+  app.innerHTML = `<header><div class="header-info"><b>Sindangan Water District</b><small>${esc(roleName(user.role))} | <span id="cloudStatus"></span></small></div>
       <div class="header-actions">${installButton()}${backButton}<button onclick="logout()">Log out</button></div></header>
     <nav>${menu}</nav>
     <main class="${tab === 'records' ? 'records-main' : ''}">${VIEWS[tab]()}</main>
