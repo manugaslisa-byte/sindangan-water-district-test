@@ -501,7 +501,6 @@ function render() {
         </label>
         <p id="loginError" class="${loginErrorClass}${timeoutNoticeClass}" role="${loginPending ? 'status' : 'alert'}" aria-live="polite">${esc(loginError)}</p>
         <button class="p" type="submit" ${loginPending ? 'disabled' : ''}>${loginPending ? 'Connecting…' : 'Log in'}</button> ${installButton()}
-        ${localStorage.getItem(CLOUD_DRAFT_KEY) ? '<p class="mut" role="status">Saved changes are protected on this device. Sign in as an administrator to see backup options in Settings &gt; Backup. Do not clear this browser data.</p>' : ''}
       </form>
       <dialog id="termsDialog" aria-labelledby="termsTitle">
         <div class="terms-content">
