@@ -284,6 +284,11 @@ async function cloudResolvePendingState(username, result) {
     localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
     localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
     cloudBlockOffline(username);
+    cloudClearPending(username);
+    if (result.profile && result.profile.username === username && result.profile.role === 'admin'
+      && result.state && result.state.payload && Array.isArray(result.state.payload.customers)) {
+      return result;
+    }
     throw new Error('This device has saved changes from an older app version. They are kept on this device. Connect as an administrator to open Settings > Backup before clearing browser data.');
   }
   try {
@@ -297,6 +302,14 @@ async function cloudResolvePendingState(username, result) {
       localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify(pending.payload));
       localStorage.setItem(CLOUD_DRAFT_USERNAME_KEY, username);
       cloudBlockOffline(username);
+      cloudClearPending(username);
+      const latest = error.latest;
+      if (result.profile && result.profile.username === username && result.profile.role === 'admin'
+        && latest && latest.payload && Array.isArray(latest.payload.customers)
+        && Number.isFinite(Number(latest.revision))) {
+        result.state = { payload: latest.payload, revision: Number(latest.revision) };
+        return result;
+      }
       throw new Error(error.message || 'Some of these records also changed on another device. Your saved changes are kept on this device. Sign in as an administrator to open Settings > Backup.');
     }
     throw error;
@@ -315,6 +328,10 @@ function cloudUpdateSavingState() {
     cloudPendingWrites > 0 || (cloudSyncInProgress && cloudDirty && !cloudOfflineMode));
   const status = document.getElementById('cloudStatus');
   if (!status) return;
+  if (localStorage.getItem(CLOUD_DRAFT_KEY)) {
+    status.textContent = 'Some saved changes need attention. Open Settings > Backup.';
+    return;
+  }
   status.textContent = !navigator.onLine
     ? (cloudDirty ? 'Saved on this device. Waiting for internet.' : 'No internet. Showing saved records.')
     : cloudOfflineMode
