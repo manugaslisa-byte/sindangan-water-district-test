@@ -23,7 +23,6 @@ let cloudReconnectPassword = '';
 let cloudSyncInProgress = false;
 let cloudActiveController = null;
 let cloudRetryTimer = null;
-let cloudSaveIntegrityWarningShown = false;
 const cloudNumberReservationQueues = {
   bill: Promise.resolve(),
   receipt: Promise.resolve()
@@ -433,14 +432,20 @@ function cloudClearSession() {
 
 async function cloudAuthRequest(path, body) {
   const config = cloudConfig();
-  const response = await fetch(config.supabaseUrl + '/auth/v1/' + path, {
-    method: 'POST',
-    headers: {
-      apikey: config.publishableKey,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body)
-  });
+  let response;
+  try {
+    response = await fetch(config.supabaseUrl + '/auth/v1/' + path, {
+      method: 'POST',
+      headers: {
+        apikey: config.publishableKey,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    });
+  } catch (error) {
+    error.code = 'NETWORK_ERROR';
+    throw error;
+  }
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(cloudMessage(result, 'Unable to log in. Please check your details and try again.'));
@@ -477,16 +482,22 @@ async function cloudInvoke(body) {
   cloudActiveController = controller;
   const timeout = window.setTimeout(() => controller.abort(), 20000);
   try {
-    const response = await fetch(config.supabaseUrl + '/functions/v1/billing-state', {
-      method: 'POST',
-      headers: {
-        apikey: config.publishableKey,
-        Authorization: 'Bearer ' + token,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal
-    });
+    let response;
+    try {
+      response = await fetch(config.supabaseUrl + '/functions/v1/billing-state', {
+        method: 'POST',
+        headers: {
+          apikey: config.publishableKey,
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+    } catch (error) {
+      error.code = 'NETWORK_ERROR';
+      throw error;
+    }
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(cloudMessage(result, 'Could not load billing records. Check your internet connection and try again.'));
@@ -826,7 +837,6 @@ function cloudScheduleSave(payload) {
         cloudDirty = false;
         cloudLatestPendingPayload = null;
         cloudClearPending(cloudCurrentUsername);
-        cloudSaveIntegrityWarningShown = false;
       } else {
         cloudStorePending(cloudCurrentUsername, cloudLatestPendingPayload, cloudRevision, cloudBasePayload);
         cloudUpdateOfflineRevision(cloudCurrentUsername, cloudLatestPendingPayload, cloudRevision);
@@ -844,13 +854,6 @@ function cloudScheduleSave(payload) {
         );
       } else {
         cloudOfflineMode = true;
-        if (error.code === 'CUSTOMERS_NOT_CONFIRMED' && !cloudSaveIntegrityWarningShown) {
-          cloudSaveIntegrityWarningShown = true;
-          appAlert(
-            'This consumer is saved on this device. We could not confirm it online. The app will try again. Please do not add it again.',
-            'Consumer saved on this device'
-          );
-        }
         cloudUpdateSavingState();
         cloudScheduleRetry();
       }
@@ -966,6 +969,11 @@ async function cloudReconnect() {
     const latest = cloudLatestPendingPayload || DATA;
     if (cloudDirty) {
       const saved = await cloudSaveState(latest, expectedRevision, basePayload);
+      if (!saved.state || !cloudHasCustomerAccounts(latest, saved.state.payload)) {
+        const error = new Error('The online system did not confirm all consumers. Your changes remain saved on this device.');
+        error.code = 'CUSTOMERS_NOT_CONFIRMED';
+        throw error;
+      }
       cloudRevision = Number(saved.state.revision);
       DATA = fixOldData(saved.state.payload || latest);
       cloudBasePayload = cloudClone(DATA);

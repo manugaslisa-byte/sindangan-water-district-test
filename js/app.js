@@ -155,6 +155,27 @@ function saveTermsAcceptance(username, role) {
   }
 }
 
+async function loginFromOfflineCache(username, password) {
+  const cached = await cloudOfflineSignIn(username, password);
+  DATA = fixOldData(cached.payload);
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
+  cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password, cached.basePayload);
+  saveTermsAcceptance(username, cached.profile.role);
+  user = {
+    username,
+    name: cached.profile.full_name,
+    role: cached.profile.role,
+    assignedZones: Array.isArray(cached.profile.assigned_zones) ? cached.profile.assigned_zones : undefined
+  };
+  tab = 'dash';
+  pageHistory = [];
+  touchActivity();
+  recordLoginSuccess({ username, role: cached.profile.role });
+  saveSession();
+  loginError = '';
+  if (navigator.onLine) cloudScheduleRetry();
+}
+
 async function login(event) {
   event.preventDefault();
   if (loginPending) return;
@@ -184,22 +205,7 @@ async function login(event) {
   render();
   if (!navigator.onLine) {
     try {
-      const cached = await cloudOfflineSignIn(username, password);
-      DATA = fixOldData(cached.payload);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
-      cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password, cached.basePayload);
-      saveTermsAcceptance(username, cached.profile.role);
-      user = {
-        username,
-        name: cached.profile.full_name,
-        role: cached.profile.role,
-        assignedZones: Array.isArray(cached.profile.assigned_zones) ? cached.profile.assigned_zones : undefined
-      };
-      tab = 'dash';
-      pageHistory = [];
-      touchActivity();
-      recordLoginSuccess({ username, role: cached.profile.role });
-      saveSession();
+      await loginFromOfflineCache(username, password);
     } catch (error) {
       cloudClearSession();
       loginError = error.message || 'Offline login failed.';
@@ -260,7 +266,15 @@ async function login(event) {
     cloudWarmNumberRangesWithNotice();
   } catch (error) {
     cloudClearSession();
-    loginError = error.message || 'Could not complete your login. Check your internet connection and try again.';
+    if (error.code === 'NETWORK_ERROR') {
+      try {
+        await loginFromOfflineCache(username, password);
+      } catch (offlineError) {
+        loginError = offlineError.message || error.message || 'Offline login failed.';
+      }
+    } else {
+      loginError = error.message || 'Could not complete your login. Check your internet connection and try again.';
+    }
   } finally {
     loginPending = false;
     render();
