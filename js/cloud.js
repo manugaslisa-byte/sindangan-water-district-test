@@ -1077,9 +1077,6 @@ async function cloudReconnect() {
       await cloudHandleChangedStaffAccount(result.profile, result.state, basePayload);
       return;
     }
-    if (!cloudDirty && localStorage.getItem(CLOUD_DRAFT_KEY)) {
-      await cloudSyncSavedConsumerAdds(cloudCurrentUsername, result);
-    }
     const latest = cloudLatestPendingPayload || DATA;
     if (cloudDirty) {
       const saved = await cloudSaveState(latest, expectedRevision, basePayload);
@@ -1088,6 +1085,7 @@ async function cloudReconnect() {
         error.code = 'CUSTOMERS_NOT_CONFIRMED';
         throw error;
       }
+      result.state = saved.state;
       cloudRevision = Number(saved.state.revision);
       DATA = fixOldData(saved.state.payload || latest);
       cloudBasePayload = cloudClone(DATA);
@@ -1097,6 +1095,14 @@ async function cloudReconnect() {
       cloudLatestPendingPayload = null;
       cloudClearPending(cloudCurrentUsername);
     } else {
+      DATA = fixOldData(result.state.payload);
+      cloudRevision = Number(result.state.revision);
+      cloudBasePayload = cloudClone(DATA);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
+      cloudUpdateOfflineRevision(cloudCurrentUsername, DATA, cloudRevision);
+    }
+    if (localStorage.getItem(CLOUD_DRAFT_KEY)) {
+      await cloudSyncSavedConsumerAdds(cloudCurrentUsername, result);
       DATA = fixOldData(result.state.payload);
       cloudRevision = Number(result.state.revision);
       cloudBasePayload = cloudClone(DATA);
