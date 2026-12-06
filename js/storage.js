@@ -380,7 +380,7 @@ async function downloadBackup() {
     link.download = 'swd-cloud-backup-' + today() + '.swdbackup';
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    audit('BACKUP DOWNLOADED', 'Encrypted online cloud backup');
+    audit('BACKUP DOWNLOADED', 'Online records backup (password protected)');
   } catch (error) {
     appAlert(error.message || 'Could not encrypt the billing backup.');
   }
@@ -444,10 +444,11 @@ function renderBackupPreview() {
     .sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
   const visible = matches.slice(0, 300);
   $('#backupPreviewSummary').textContent =
-    `Consumers in backup: ${customers.length}. Consumer Added entries: ${addedEntries.length}. `
-    + `Found in backup: ${foundCount}; not found: ${addedEntries.length - foundCount}.`;
+    `Current consumers in backup: ${customers.length}. Past add events: ${addedEntries.length}. `
+    + `Events linked to a current consumer: ${foundCount}; not linked: ${addedEntries.length - foundCount}.`;
   $('#backupPreviewContent').innerHTML = visible.length
-    ? `<div class="tw backup-preview-table"><table><tr><th>Added at</th><th>Account number</th><th>Name in log</th><th>Consumer record</th></tr>
+    ? `<p class="mut">This is a history of past add actions, not a list of current consumers. An account may appear more than once. Open Consumers to see the current record.</p>
+      <div class="tw backup-preview-table"><table><tr><th>Added at</th><th>Account number</th><th>Name in log</th><th>Current consumer name</th></tr>
         ${visible.map(entry => {
           const account = String(entry.target || '');
           const customer = customersByAccount.get(account);
@@ -508,7 +509,7 @@ async function restoreBackup(file) {
         () => {
           DATA = fixOldData(data);
           saveData();
-          audit('BACKUP RESTORED', 'Encrypted or legacy JSON file');
+          audit('BACKUP RESTORED', 'Records restored from a backup file');
           render();
         }
       );

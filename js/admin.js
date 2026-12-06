@@ -437,14 +437,24 @@ function deleteCloudStaffAccount(username) {
 }
 
 /* ---------------------------------------------------------- Audit log */
+function auditDetail(entry) {
+  if (entry.action === 'BACKUP DOWNLOADED' && entry.detail === 'Encrypted online cloud backup') {
+    return 'Online records backup (password protected)';
+  }
+  if (entry.action === 'BACKUP RESTORED' && entry.detail === 'Encrypted or legacy JSON file') {
+    return 'Records restored from a backup file';
+  }
+  return entry.detail;
+}
+
 function auditRows() {
   const q = adminFilt('lq').toLowerCase(), u = adminFilt('lu'), r = adminFilt('lr'), from = adminFilt('lf'), to = adminFilt('lt');
   return [...DATA.audit].reverse()
     .filter(e => (!u || e.user === u) && (!r || (r === 'fail' ? !e.ok : e.ok))
       && (!from || toIso(new Date(e.ts)) >= from) && (!to || toIso(new Date(e.ts)) <= to)
-      && (e.action + ' ' + e.target + ' ' + e.detail + ' ' + e.user).toLowerCase().includes(q))
+      && (e.action + ' ' + e.target + ' ' + auditDetail(e) + ' ' + e.user).toLowerCase().includes(q))
     .slice(0, 300)
-    .map(e => `<tr><td>${esc(fmtDateTime(e.ts))}</td><td>${esc(e.user)}</td><td>${esc(e.action)}</td><td>${esc(e.target)}</td><td class="wrap">${esc(e.detail)}</td><td class="${e.ok ? 'Paid' : 'Unpaid'}">${e.ok ? 'OK' : 'Failed'}</td></tr>`).join('')
+    .map(e => `<tr><td>${esc(fmtDateTime(e.ts))}</td><td>${esc(e.user)}</td><td>${esc(e.action)}</td><td>${esc(e.target)}</td><td class="wrap">${esc(auditDetail(e))}</td><td class="${e.ok ? 'Paid' : 'Unpaid'}">${e.ok ? 'OK' : 'Failed'}</td></tr>`).join('')
     || '<tr><td colspan="6" class="mut">No entries match.</td></tr>';
 }
 function auditCard() {
@@ -491,7 +501,7 @@ function exportAudit() {
   if (!user || user.role !== 'admin') return;
   audit('AUDIT LOG EXPORTED', 'CSV');
   downloadText('audit-log-' + today() + '.csv', toCsv([['time', 'user', 'role', 'action', 'target', 'detail', 'ok'],
-    ...DATA.audit.map(e => [e.ts, e.user, e.role, e.action, e.target, e.detail, e.ok])]));
+    ...DATA.audit.map(e => [e.ts, e.user, e.role, e.action, e.target, auditDetail(e), e.ok])]));
 }
 
 /* ======================================================================
