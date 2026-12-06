@@ -118,6 +118,116 @@ function cloudClearResolvedDraft(username, payload) {
   localStorage.removeItem(CLOUD_REVIEW_DRAFT_KEY);
 }
 
+function cloudStableValue(value) {
+  if (Array.isArray(value)) return value.map(cloudStableValue);
+  if (value && typeof value === 'object') {
+    return Object.keys(value).sort().reduce((result, key) => {
+      result[key] = cloudStableValue(value[key]);
+      return result;
+    }, {});
+  }
+  return value;
+}
+
+function cloudSameValue(left, right) {
+  return JSON.stringify(cloudStableValue(left)) === JSON.stringify(cloudStableValue(right));
+}
+
+function cloudDraftIsContained(draft, online) {
+  if (!draft || !online || !Array.isArray(draft.customers) || !Array.isArray(online.customers)) return false;
+  const keyedArrays = {
+    customers: 'account',
+    bills: 'no',
+    readingEntries: 'id',
+    payments: 'or',
+    remittances: 'id',
+    deposits: 'id',
+    audit: 'id'
+  };
+  for (const key of Object.keys(keyedArrays)) {
+    if (!Array.isArray(draft[key]) || !Array.isArray(online[key])) return false;
+    const recordKey = keyedArrays[key];
+    const onlineRecords = new Map(online[key]
+      .filter(record => record && typeof record === 'object' && record[recordKey] != null)
+      .map(record => [String(record[recordKey]), record]));
+    if (!draft[key].every(record => {
+      if (!record || typeof record !== 'object' || record[recordKey] == null) return false;
+      const saved = onlineRecords.get(String(record[recordKey]));
+      return !!saved && cloudSameValue(record, saved);
+    })) return false;
+  }
+  return cloudSameValue(draft.config, online.config)
+    && cloudSameValue(draft.staff || {}, online.staff || {})
+    && cloudSameValue(draft.loginFails || {}, online.loginFails || {});
+}
+
+async function cloudSyncSavedConsumerAdds(username, result) {
+  if (!user || user.role !== 'admin' || !result.state
+    || localStorage.getItem(CLOUD_DRAFT_USERNAME_KEY) !== username) return;
+  let draft;
+  try {
+    draft = JSON.parse(localStorage.getItem(CLOUD_DRAFT_KEY) || 'null');
+  } catch (error) {
+    return;
+  }
+  if (!draft || !Array.isArray(draft.customers) || !Array.isArray(draft.audit)) return;
+
+  const onlinePayload = result.state.payload;
+  if (!onlinePayload || !Array.isArray(onlinePayload.customers) || !Array.isArray(onlinePayload.audit)) return;
+  const onlineCustomers = new Map(onlinePayload.customers
+    .filter(customer => customer && typeof customer.account === 'string')
+    .map(customer => [customer.account, customer]));
+  const addedAccounts = new Set(draft.audit
+    .filter(entry => entry && entry.user === username && entry.action === 'CONSUMER ADDED')
+    .map(entry => String(entry.target || '')));
+  const newCustomers = [];
+  const conflictingAccounts = new Set();
+  const seenAccounts = new Set();
+  for (const customer of draft.customers) {
+    if (!customer || typeof customer.account !== 'string' || seenAccounts.has(customer.account)) return;
+    seenAccounts.add(customer.account);
+    const onlineCustomer = onlineCustomers.get(customer.account);
+    if (!onlineCustomer && addedAccounts.has(customer.account)) newCustomers.push(customer);
+    else if (onlineCustomer && !cloudSameValue(customer, onlineCustomer)
+      && addedAccounts.has(customer.account)) conflictingAccounts.add(customer.account);
+  }
+
+  const merged = cloudClone(onlinePayload);
+  merged.customers.push(...newCustomers);
+  const onlineAuditIds = new Set(merged.audit
+    .filter(entry => entry && entry.id != null)
+    .map(entry => String(entry.id)));
+  const newAudit = draft.audit.filter(entry =>
+    entry && typeof entry === 'object' && entry.id != null
+      && !onlineAuditIds.has(String(entry.id))
+      && !(entry.action === 'CONSUMER ADDED' && conflictingAccounts.has(String(entry.target || '')))
+  );
+  if (!newCustomers.length && !newAudit.length) {
+    if (cloudDraftIsContained(draft, onlinePayload)) {
+      cloudClearResolvedDraft(username, draft);
+      const pending = cloudReadPending(username);
+      if (pending && cloudDraftIsContained(pending.payload, onlinePayload)) cloudClearPending(username);
+      localStorage.removeItem(CLOUD_OFFLINE_BLOCK_PREFIX + username);
+      cloudUpdateOfflineRevision(username, onlinePayload, Number(result.state.revision));
+    }
+    return;
+  }
+  merged.audit.push(...newAudit);
+  if (merged.audit.length > 5000) merged.audit.splice(0, merged.audit.length - 5000);
+  const saved = await cloudSaveState(merged, Number(result.state.revision), onlinePayload);
+  if (!saved.state || !cloudHasCustomerAccounts(merged, saved.state.payload)) {
+    throw new Error('The online system has not confirmed the saved consumers yet.');
+  }
+  result.state = saved.state;
+  if (cloudDraftIsContained(draft, saved.state.payload)) {
+    cloudClearResolvedDraft(username, draft);
+    const pending = cloudReadPending(username);
+    if (pending && cloudDraftIsContained(pending.payload, saved.state.payload)) cloudClearPending(username);
+    localStorage.removeItem(CLOUD_OFFLINE_BLOCK_PREFIX + username);
+  }
+  cloudUpdateOfflineRevision(username, saved.state.payload, Number(saved.state.revision));
+}
+
 function cloudBlockOffline(username) {
   if (username) localStorage.setItem(CLOUD_OFFLINE_BLOCK_PREFIX + username, '1');
 }
@@ -740,6 +850,7 @@ function cloudEnableWrites(payload, revision, username, offline = false, dirty =
   cloudLatestPendingPayload = dirty ? cloudClone(payload) : null;
   cloudWritesEnabled = true;
   cloudUpdateSavingState();
+  if (navigator.onLine && localStorage.getItem(CLOUD_DRAFT_KEY)) cloudScheduleRetry();
 }
 
 async function cloudDownloadPendingDraft() {
@@ -965,6 +1076,9 @@ async function cloudReconnect() {
     if (!user || cloudProfileChanged(result.profile)) {
       await cloudHandleChangedStaffAccount(result.profile, result.state, basePayload);
       return;
+    }
+    if (!cloudDirty && localStorage.getItem(CLOUD_DRAFT_KEY)) {
+      await cloudSyncSavedConsumerAdds(cloudCurrentUsername, result);
     }
     const latest = cloudLatestPendingPayload || DATA;
     if (cloudDirty) {
