@@ -85,7 +85,7 @@ async function restoreSession() {
     consumerRecordAccount = tab === 'customers'
       && DATA.customers.some(customer => customer.account === saved.consumerRecordAccount)
       ? saved.consumerRecordAccount : null;
-    cloudEnableWrites(DATA, cached.revision, user.username, true, cached.dirty, '', cached.basePayload);
+    cloudEnableWrites(DATA, cached.revision, user.username, true, cached.dirty, '', cached.basePayload, cached.conflict);
     if (navigator.onLine) cloudScheduleRetry();
     touchActivity();
     loginError = '';
@@ -106,7 +106,8 @@ async function restoreSession() {
     if (!result.state || !result.profile || !MENU[result.profile.role]) {
       throw new Error('Your account has no billing records or valid staff details. Contact the administrator.');
     }
-    DATA = fixOldData(result.state.payload);
+    const localPending = result.localPending;
+    DATA = fixOldData(localPending ? localPending.payload : result.state.payload);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
     user = {
       username: result.profile.username,
@@ -120,9 +121,19 @@ async function restoreSession() {
     consumerRecordAccount = tab === 'customers'
       && DATA.customers.some(customer => customer.account === saved.consumerRecordAccount)
       ? saved.consumerRecordAccount : null;
-    cloudEnableWrites(DATA, Number(result.state.revision), user.username);
+    cloudEnableWrites(
+      DATA,
+      localPending ? localPending.revision : Number(result.state.revision),
+      user.username,
+      false,
+      !!localPending,
+      '',
+      localPending ? localPending.basePayload : DATA,
+      !!(localPending && localPending.conflict)
+    );
     touchActivity();
-    cloudWarmNumberRangesWithNotice();
+    if (localPending && !localPending.conflict) cloudScheduleRetry();
+    else if (!localPending) cloudWarmNumberRangesWithNotice();
   } catch (error) {
     if (!error.status || error.status >= 500) {
       try {
@@ -159,7 +170,7 @@ async function loginFromOfflineCache(username, password) {
   const cached = await cloudOfflineSignIn(username, password);
   DATA = fixOldData(cached.payload);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
-  cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password, cached.basePayload);
+  cloudEnableWrites(DATA, cached.revision, username, true, cached.dirty, password, cached.basePayload, cached.conflict);
   saveTermsAcceptance(username, cached.profile.role);
   user = {
     username,
@@ -239,16 +250,27 @@ async function login(event) {
       const saved = await cloudSaveState(DATA, 0);
       revision = Number(saved.state.revision);
     } else {
-      DATA = fixOldData(result.state.payload);
+      const localPending = result.localPending;
+      DATA = fixOldData(localPending ? localPending.payload : result.state.payload);
       if (!Array.isArray(DATA.customers) || !Array.isArray(DATA.bills)
         || !Array.isArray(DATA.payments) || !DATA.config || !Array.isArray(DATA.config.rates)) {
         throw new Error('Some billing records are missing or incorrect. Contact the administrator.');
       }
-      revision = Number(result.state.revision);
+      revision = localPending ? localPending.revision : Number(result.state.revision);
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(DATA));
-    await cloudRememberOfflineLogin(result.profile, password, DATA, revision);
-    cloudEnableWrites(DATA, revision, username, false, false, password);
+    const localPending = result.localPending;
+    await cloudRememberOfflineLogin(result.profile, password, DATA, revision, !!localPending);
+    cloudEnableWrites(
+      DATA,
+      revision,
+      username,
+      false,
+      !!localPending,
+      password,
+      localPending ? localPending.basePayload : DATA,
+      !!(localPending && localPending.conflict)
+    );
     saveTermsAcceptance(username, result.profile.role);
 
     loginError = '';
@@ -263,7 +285,8 @@ async function login(event) {
     touchActivity();
     recordLoginSuccess({ username, role: result.profile.role });
     saveSession();
-    cloudWarmNumberRangesWithNotice();
+    if (localPending && !localPending.conflict) cloudScheduleRetry();
+    else if (!localPending) cloudWarmNumberRangesWithNotice();
   } catch (error) {
     cloudClearSession();
     if (error.code === 'NETWORK_ERROR') {
