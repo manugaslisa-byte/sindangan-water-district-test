@@ -42,6 +42,85 @@ function cloudHasCustomerAccounts(expectedPayload, savedPayload) {
     customer && typeof customer.account === 'string' && savedAccounts.has(customer.account));
 }
 
+function cloudHasMeterReadings(expectedPayload, savedPayload) {
+  if (!expectedPayload || !Array.isArray(expectedPayload.bills)
+    || !savedPayload || !Array.isArray(savedPayload.bills)
+    || !Array.isArray(expectedPayload.customers) || !Array.isArray(savedPayload.customers)) return false;
+  const savedBills = new Map(savedPayload.bills
+    .filter(bill => bill && typeof bill.no === 'string')
+    .map(bill => [bill.no, bill]));
+  if (!expectedPayload.bills.every(bill => {
+    if (!bill || typeof bill.no !== 'string') return false;
+    const saved = savedBills.get(bill.no);
+    return !!saved && saved.account === bill.account
+      && saved.readingDate === bill.readingDate
+      && Number(saved.present) === Number(bill.present)
+      && Number(saved.previous) === Number(bill.previous);
+  })) return false;
+
+  const savedCustomers = new Map(savedPayload.customers
+    .filter(customer => customer && typeof customer.account === 'string')
+    .map(customer => [customer.account, customer]));
+  if (!expectedPayload.customers.every(customer => {
+    if (!customer || typeof customer.account !== 'string') return false;
+    const saved = savedCustomers.get(customer.account);
+    return !!saved && Number(saved.lastReading) >= Number(customer.lastReading);
+  })) return false;
+
+  if (!Array.isArray(expectedPayload.readingEntries)) return true;
+  if (!Array.isArray(savedPayload.readingEntries)) return false;
+  const savedEntries = new Map(savedPayload.readingEntries
+    .filter(entry => entry && typeof entry.id === 'string')
+    .map(entry => [entry.id, entry]));
+  return expectedPayload.readingEntries.every(entry => {
+    if (!entry || typeof entry.id !== 'string') return false;
+    const saved = savedEntries.get(entry.id);
+    return !!saved && saved.account === entry.account
+      && saved.reading === entry.reading
+      && saved.status === entry.status
+      && saved.billNo === entry.billNo;
+  });
+}
+
+function cloudHasRoleRecords(expectedPayload, savedPayload) {
+  const recordKeys = {
+    bills: 'no',
+    readingEntries: 'id',
+    payments: 'or',
+    remittances: 'id',
+    deposits: 'id'
+  };
+  const writableArrays = {
+    admin: Object.keys(recordKeys),
+    reader: ['bills', 'readingEntries'],
+    teller: ['bills', 'payments', 'remittances'],
+    cashier: ['remittances', 'deposits']
+  };
+  const keys = writableArrays[user && user.role];
+  if (!keys) return false;
+  return keys.every(key => {
+    if (!Array.isArray(expectedPayload[key]) || !Array.isArray(savedPayload[key])) return false;
+    const recordKey = recordKeys[key];
+    const savedIds = new Set(savedPayload[key]
+      .filter(record => record && record[recordKey] != null)
+      .map(record => String(record[recordKey])));
+    return expectedPayload[key].every(record =>
+      record && record[recordKey] != null && savedIds.has(String(record[recordKey])));
+  });
+}
+
+function cloudHasSyncedData(expectedPayload, savedPayload) {
+  return cloudHasCustomerAccounts(expectedPayload, savedPayload)
+    && cloudHasMeterReadings(expectedPayload, savedPayload)
+    && cloudHasRoleRecords(expectedPayload, savedPayload);
+}
+
+function cloudPreserveUnconfirmedLocalRecords(remotePayload) {
+  if (cloudHasSyncedData(DATA, remotePayload)) return false;
+  cloudScheduleSave(DATA);
+  return true;
+}
+
 function cloudBase64(bytes) {
   return btoa(String.fromCharCode.apply(null, Array.from(bytes)));
 }
@@ -934,9 +1013,9 @@ function cloudScheduleSave(payload) {
     try {
       const basePayload = cloudClone(cloudBasePayload || snapshot);
       const result = await cloudSaveState(snapshot, cloudRevision, basePayload);
-      if (!result.state || !cloudHasCustomerAccounts(snapshot, result.state.payload)) {
-        const error = new Error('The online system did not confirm all consumers. Your changes are saved on this device and will be retried.');
-        error.code = 'CUSTOMERS_NOT_CONFIRMED';
+      if (!result.state || !cloudHasSyncedData(snapshot, result.state.payload)) {
+        const error = new Error('The online system has not confirmed all your changes. They are saved on this device and will be retried.');
+        error.code = 'RECORDS_NOT_CONFIRMED';
         throw error;
       }
       cloudRevision = Number(result.state.revision);
@@ -1020,6 +1099,7 @@ async function cloudPollForChanges() {
       await cloudHandleChangedStaffAccount(result.profile, result.state, basePayload);
       return;
     }
+    if (cloudPreserveUnconfirmedLocalRecords(result.state.payload)) return;
     DATA = fixOldData(result.state.payload);
     cloudRevision = Number(result.state.revision);
     cloudBasePayload = cloudClone(DATA);
@@ -1080,9 +1160,9 @@ async function cloudReconnect() {
     const latest = cloudLatestPendingPayload || DATA;
     if (cloudDirty) {
       const saved = await cloudSaveState(latest, expectedRevision, basePayload);
-      if (!saved.state || !cloudHasCustomerAccounts(latest, saved.state.payload)) {
-        const error = new Error('The online system did not confirm all consumers. Your changes remain saved on this device.');
-        error.code = 'CUSTOMERS_NOT_CONFIRMED';
+      if (!saved.state || !cloudHasSyncedData(latest, saved.state.payload)) {
+        const error = new Error('The online system has not confirmed all your changes. They remain saved on this device.');
+        error.code = 'RECORDS_NOT_CONFIRMED';
         throw error;
       }
       result.state = saved.state;
@@ -1095,6 +1175,7 @@ async function cloudReconnect() {
       cloudLatestPendingPayload = null;
       cloudClearPending(cloudCurrentUsername);
     } else {
+      if (cloudPreserveUnconfirmedLocalRecords(result.state.payload)) return;
       DATA = fixOldData(result.state.payload);
       cloudRevision = Number(result.state.revision);
       cloudBasePayload = cloudClone(DATA);
